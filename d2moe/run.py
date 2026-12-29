@@ -17,7 +17,7 @@ def main():
     ap.add_argument("--active", type=float, default=0.65, help="share of FFN neurons computed per token")
     ap.add_argument("--rank", type=int, help="router rank (default: the rank of the artifact)")
     ap.add_argument("--cascade", type=float, default=0.1, help="extra share of candidates re-scored with the exact gate")
-    ap.add_argument("--router", choices=["sketch", "mixture"], help="default: mixture if the artifact has one")
+    ap.add_argument("--router", choices=["sketch", "mixture", "upfirst"], help="default: mixture if fitted")
     ap.add_argument("--beta", type=float, default=1.0, help="weight of the mean offset in the neuron score")
     ap.add_argument("--prompt")
     ap.add_argument("--max-new-tokens", type=int, default=200)

@@ -75,14 +75,15 @@ def calibrate(model, batches, rank=512, tail=256, core_frac=0.13, sample=4096, m
 def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None, beta=1.0, router=None):
     """Context manager that runs the model's FFNs sparsely. `active` is the share of neurons per token;
     a budget computed by `allocate` for this share is used when present, else every layer gets the same.
-    router: 'mixture' (default when the artifact has local routers) or 'sketch' (one basis per layer)."""
+    router: 'mixture' (default when the artifact has local routers), 'sketch' (one basis per layer) or
+    'upfirst' (exact `up` for every neuron, gate estimated)."""
     layouts = art["layouts"]
     n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
     router = router or ("mixture" if "mixture" in art else "sketch")
     if eps is None:
         eps = art.get("budgets", {}).get(f"{active:g}")
     frac = max(0.0, min(1.0, (active * (n_core + n_rest) - n_core) / n_rest))
-    routers = art["mixture"] if router == "mixture" else art["routers"]
+    routers = art["mixture"] if router != "sketch" and "mixture" in art else art["routers"]
     return B.BlockPatch(mlps_of(model), layouts, routers, bases=art["bases"], name="n1", router=router,
                         rank=rank or art["rank"], comp="tail", tail=art["tail"], frac=frac, eps=eps,
                         cascade=cascade, only=only, beta=beta)
