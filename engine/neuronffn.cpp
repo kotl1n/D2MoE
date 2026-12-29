@@ -10,6 +10,9 @@
 //   ./neuronffn --active 0.6 --rank 256 --cascade 0.1 [--layers 2 --tokens 12 --tail 256 --dense]
 // --gatefirst: the exact gate of every neuron comes first and only `up` is sketched (rank can be tiny);
 // --int8gate:  gate rows are stored as int8 with one scale per row (half the bytes of fp16).
+// --int8both:  gate and up rows are int8.  With --gatefirst the two projections are interchangeable, so this
+//              also times "up first" (exact up for all neurons, gate sketched, exact gate for a margin of
+//              candidates with --cascade), the best selection found: int8 first pass, int8 second look.
 #include <immintrin.h>
 #include <omp.h>
 
@@ -151,8 +154,8 @@ static void in_order(std::vector<int>& idx, int count) {
 }
 
 struct Layer {
-    uint16_t *gate = nullptr, *up, *down, *P, *Q, *DtU, *U;
-    int8_t* gate8 = nullptr;
+    uint16_t *gate = nullptr, *up = nullptr, *down, *P, *Q, *DtU, *U;
+    int8_t *gate8 = nullptr, *up8 = nullptr;
     std::vector<float> m, dn, sg, su, rho;
 };
 
@@ -182,10 +185,22 @@ static inline void gate4(const Layer& y, const int* id, const float* x, float* o
     }
 }
 
+// second projection of four neurons (the one that is not computed for everybody)
+static inline void second4(const Layer& y, const int* id, const float* x, float* out) {
+    if (y.up8) {
+        dot4_int8(y.up8 + (size_t)id[0] * H, y.up8 + (size_t)id[1] * H, y.up8 + (size_t)id[2] * H,
+                  y.up8 + (size_t)id[3] * H, x, H, out);
+        for (int j = 0; j < 4; j++) out[j] *= gscale[id[j]];
+    } else {
+        dot4(y.up + (size_t)id[0] * H, y.up + (size_t)id[1] * H, y.up + (size_t)id[2] * H,
+             y.up + (size_t)id[3] * H, x, H, out);
+    }
+}
+
 int main(int argc, char** argv) {
     int rank = 256, layers = 2, tokens = 12, tail = 256, threads = 0;
     double active = 0.6, cascade = 0.1;
-    bool dense = false, gatefirst = false, int8gate = false;
+    bool dense = false, gatefirst = false, int8gate = false, int8both = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&] { return std::string(argv[++i]); };
@@ -201,6 +216,7 @@ int main(int argc, char** argv) {
         else if (a == "--dense") dense = true;
         else if (a == "--gatefirst") gatefirst = true;
         else if (a == "--int8gate") int8gate = true;
+        else if (a == "--int8both") int8gate = int8both = true;
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
     if (threads) omp_set_num_threads(threads);
@@ -213,7 +229,8 @@ int main(int argc, char** argv) {
         Layer& y = L[l];
         if (int8gate) y.gate8 = random8(N, H, 10 * l + 1);
         else y.gate = random16(N, H, 0.012f, 10 * l + 1);
-        y.up = random16(N, H, 0.012f, 10 * l + 2);
+        if (int8both) y.up8 = random8(N, H, 10 * l + 2);
+        else y.up = random16(N, H, 0.012f, 10 * l + 2);
         y.down = random16(N, H, 0.012f, 10 * l + 3);
         if (!dense) {
             y.P = random16(rank, H, 0.012f, 10 * l + 4);
@@ -229,7 +246,7 @@ int main(int argc, char** argv) {
 
     const int core = (int)std::lround(0.13 * N);
     const int budget = dense ? N : std::max(core, (int)std::lround(active * N));
-    const int margin = dense || gatefirst ? 0 : (int)std::lround(cascade * N);
+    const int margin = dense ? 0 : (int)std::lround(cascade * N);
     const int ncand = std::min(N, budget + margin);
     const int nt = omp_get_max_threads();
 
@@ -242,6 +259,7 @@ int main(int argc, char** argv) {
     float* score = alloc<float>(N);
     float* mean = alloc<float>(N);
     float* gx = alloc<float>(N);
+    float* ux = alloc<float>(N);
     float* coef = alloc<float>(N);
     float* tc = alloc<float>(tail + 16);
     std::vector<float*> part(nt);
@@ -288,7 +306,7 @@ int main(int argc, char** argv) {
                     _mm512_storeu_ps(score + n, _mm512_mul_ps(_mm512_max_ps(e, _mm512_setzero_ps()), _mm512_mul_ps(dn, dn)));
                 }
                 for (int n = 0; n < core; n++) score[n] = 1e30f;
-                std::nth_element(order.begin(), order.begin() + budget, order.end(),
+                std::nth_element(order.begin(), order.begin() + ncand, order.end(),
                                  [&](int a, int b) { return score[a] > score[b]; });
             } else if (!dense) {
 #pragma omp parallel for schedule(static)
@@ -328,7 +346,26 @@ int main(int argc, char** argv) {
                                  [&](int a, int b) { return score[a] > score[b]; });
             }
             double t1 = now();
-            if (margin) {                                                 // exact gate for the candidates
+            if (margin && gatefirst) {                        // the other projection, exactly, for the candidates
+                in_order(order, ncand);
+#pragma omp parallel for schedule(static)
+                for (int i = 0; i < ncand; i += 4) {
+                    int id[4];
+                    for (int j = 0; j < 4; j++) id[j] = order[std::min(i + j, ncand - 1)];
+                    if (i + 8 <= ncand && y.up) prefetch_rows(y.up, &order[i + 4], 4, H);
+                    float v[4];
+                    second4(y, id, x, v);
+                    for (int j = 0; j < 4 && i + j < ncand; j++) ux[id[j]] = v[j];
+                }
+                for (int i = 0; i < ncand; i++) {
+                    const int n = order[i];
+                    const float a = silu(gx[n]) * ux[n];
+                    mean[n] = a;
+                    score[n] = n < core ? 1e30f : (a - y.m[n]) * (a - y.m[n]) * y.dn[n] * y.dn[n];
+                }
+                std::nth_element(order.begin(), order.begin() + budget, order.begin() + ncand,
+                                 [&](int a, int b) { return score[a] > score[b]; });
+            } else if (margin) {                                          // exact gate for the candidates
                 in_order(order, ncand);
 #pragma omp parallel for schedule(static)
                 for (int i = 0; i < ncand; i += 4) {
@@ -360,8 +397,9 @@ int main(int argc, char** argv) {
                 int id[4];
                 for (int j = 0; j < 4; j++) id[j] = chosen[std::min(i + j, budget - 1)];
                 float g[4], u[4], a[4];
+                const bool have_both = gatefirst && margin && !dense;       // both pre-activations are known
                 if (i + 8 <= budget) {
-                    prefetch_rows(y.up, &chosen[i + 4], 4, H);
+                    if (!have_both && y.up) prefetch_rows(y.up, &chosen[i + 4], 4, H);
                     prefetch_rows(y.down, &chosen[i + 4], 4, H);
                 }
                 if (margin || (gatefirst && !dense)) {
@@ -369,8 +407,11 @@ int main(int argc, char** argv) {
                 } else {
                     gate4(y, id, x, g);
                 }
-                dot4(y.up + (size_t)id[0] * H, y.up + (size_t)id[1] * H, y.up + (size_t)id[2] * H,
-                     y.up + (size_t)id[3] * H, x, H, u);
+                if (have_both) {
+                    for (int j = 0; j < 4; j++) u[j] = ux[id[j]];
+                } else {
+                    second4(y, id, x, u);
+                }
                 for (int j = 0; j < 4; j++) a[j] = i + j < budget ? silu(g[j]) * u[j] : 0.f;
                 axpy4(y.down + (size_t)id[0] * H, y.down + (size_t)id[1] * H, y.down + (size_t)id[2] * H,
                       y.down + (size_t)id[3] * H, a, H, part[omp_get_thread_num()]);
@@ -406,7 +447,8 @@ int main(int argc, char** argv) {
         }
     }
     const double total = (t_router + t_gate + t_neurons + t_tail) / calls;
-    printf("{\"gatefirst\": %s, \"int8gate\": %s, ", gatefirst ? "true" : "false", int8gate ? "true" : "false");
+    printf("{\"gatefirst\": %s, \"int8gate\": %s, \"int8both\": %s, ", gatefirst ? "true" : "false",
+           int8gate ? "true" : "false", int8both ? "true" : "false");
     printf("\"mode\": \"%s\", \"rank\": %d, \"active\": %.3f, \"cascade\": %.2f, \"tail\": %d, \"threads\": %d, "
            "\"router_ms\": %.3f, \"gate_ms\": %.3f, \"neurons_ms\": %.3f, \"tail_ms\": %.3f, \"layer_ms\": %.3f, \"sink\": %d}\n",
            dense ? "dense" : "sparse", dense ? 0 : rank, (double)budget / N, dense ? 0.0 : cascade, dense ? 0 : tail, nt,

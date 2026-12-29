@@ -135,7 +135,10 @@ def C(active, router, rank, cascade, **extra):
     return dict(router=router, active=active, rank=rank, cascade=cascade, **extra)
 
 
-grid = [C(0.6, "mixture", LR // 2, 0.1), C(0.6, "sketch", R, 0.1), C(0.6, "sketch", R // 4, 0.25),
+# up-first (exact up everywhere, gate from a sketch) first: by far the best on small models
+grid = [C(0.65, "upfirst", LR // 8, 0.1), C(0.5, "upfirst", LR // 8, 0.1), C(0.35, "upfirst", LR // 8, 0.1),
+        C(0.5, "upfirst", LR // 8, 0.0), C(0.5, "upfirst", LR // 2, 0.1), C(0.5, "upfirst", LR // 32, 0.1),
+        C(0.6, "mixture", LR // 2, 0.1), C(0.6, "sketch", R, 0.1), C(0.6, "sketch", R // 4, 0.25),
         C(0.6, "mixture", LR, 0.1), C(0.6, "mixture", LR // 2, 0.25), C(0.6, "mixture", LR // 4, 0.25),
         C(0.45, "sketch", R, 0.1), C(0.45, "mixture", LR // 2, 0.1), C(0.45, "mixture", LR, 0.1),
         C(0.6, "mixture", LR // 2, 0.1, beta=0.25), C(0.6, "sketch", R, 0.1, beta=0.25),
@@ -189,15 +192,16 @@ def full(cfg, eps, tag):
 
 
 def best(pred):
-    pool = [r for r in results if r["active"] == 0.6 and r["cascade"] < 1 and pred(r)]
+    pool = [r for r in results if r["active"] == 0.6 and r["router"] != "upfirst" and r["cascade"] < 1 and pred(r)]
     top = min(pool, key=lambda r: r["kl"])
     return {k: top[k] for k in ("router", "active", "rank", "cascade", "beta") if k in top}
 
 
 if bench:
     record(dict(tag="dense", arc=bench.run_arc(), mmlu=bench.run_mmlu(), gsm8k=bench.run_gsm()))
-for tag, pred in (("local", lambda r: r["router"] == "mixture"), ("global", lambda r: r["router"] == "sketch")):
-    cfg = best(pred)
+upfirst = dict(router="upfirst", active=0.5, rank=LR // 8, cascade=0.1)
+for tag, cfg in (("upfirst", upfirst), ("local", best(lambda r: r["router"] == "mixture")),
+                 ("global", best(lambda r: r["router"] == "sketch"))):
     alloc = allocate(cfg)
     json.dump(alloc, open(os.path.join(ROOT, f"alloc_{tag}.json"), "w"))
     for target, eps in alloc.items():
@@ -213,4 +217,14 @@ with torch.no_grad():
 k, top1 = divergence()
 record(dict(router="-", active=1.0, gate="int8", kl=k, top1=top1))
 results = [run_kl(C(a, "mixture", LR // 4, 1.0), gate="int8") for a in (0.6, 0.45, 0.35)]
+with torch.no_grad():                        # and up in int8: what up-first reads for every neuron
+    for m in mlps:
+        W = m.up_proj.weight.float()
+        scale = W.abs().amax(1, keepdim=True).clamp_min(1e-12) / 127
+        m.up_proj.weight.copy_(((W / scale).round() * scale).to(m.up_proj.weight.dtype))
+k, top1 = divergence()
+record(dict(router="-", active=1.0, gate="int8", up="int8", kl=k, top1=top1))
+alloc = json.load(open(os.path.join(ROOT, "alloc_upfirst.json")))
+for target, eps in alloc.items():
+    full(dict(upfirst, active=float(target)), eps, "upfirst-int8")
 say("ALL_DONE")
