@@ -1,0 +1,95 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 40%: FFN output error / output variance (mean over layers) ==
+  0.0229  router cost  28.1%  k=16 r256 cascade +25%
+  0.0232  router cost   0.0%  oracle
+  0.0246  router cost  28.1%  k=4  r256 cascade +25%
+  0.0275  router cost  23.1%  k=16 r256 cascade +10%
+  0.0287  router cost  27.8%  k=1  r256 cascade +25%
+  0.0296  router cost  23.1%  k=4  r256 cascade +10%
+  0.0320  router cost  18.4%  k=16 r128 cascade +25%
+  0.0340  router cost  22.8%  k=1  r256 cascade +10%
+  0.0344  router cost  19.8%  k=16 r256
+  0.0353  router cost  18.4%  k=4  r128 cascade +25%
+  0.0371  router cost  19.8%  k=4  r256
+  0.0389  router cost  13.4%  k=16 r128 cascade +10%
+  0.0403  router cost  13.5%  k=16 r64 cascade +25%
+  0.0409  router cost  18.1%  k=1  r128 cascade +25%
+  0.0430  router cost  19.4%  k=1  r256
+  0.0431  router cost  13.4%  k=4  r128 cascade +10%
+  0.0448  router cost  13.5%  k=4  r64 cascade +25%
+  0.0498  router cost  10.1%  k=16 r128
+  0.0501  router cost  13.1%  k=1  r128 cascade +10%
+  0.0508  router cost   8.5%  k=16 r64 cascade +10%
+  0.0519  router cost  13.2%  k=1  r64 cascade +25%
+  0.0553  router cost  10.1%  k=4  r128
+  0.0568  router cost   8.5%  k=4  r64 cascade +10%
+  0.0646  router cost   9.7%  k=1  r128
+  0.0660  router cost   5.2%  k=16 r64
+  0.0669  router cost   8.2%  k=1  r64 cascade +10%
+  0.0741  router cost   5.2%  k=4  r64
+  0.0885  router cost   4.9%  k=1  r64
+
+== active 60%: FFN output error / output variance (mean over layers) ==
+  0.0050  router cost   0.0%  oracle
+  0.0100  router cost  28.1%  k=16 r256 cascade +25%
+  0.0105  router cost  28.1%  k=4  r256 cascade +25%
+  0.0119  router cost  27.8%  k=1  r256 cascade +25%
+  0.0124  router cost  23.1%  k=16 r256 cascade +10%
+  0.0129  router cost  18.4%  k=16 r128 cascade +25%
+  0.0132  router cost  23.1%  k=4  r256 cascade +10%
+  0.0139  router cost  18.4%  k=4  r128 cascade +25%
+  0.0150  router cost  22.8%  k=1  r256 cascade +10%
+  0.0155  router cost  13.5%  k=16 r64 cascade +25%
+  0.0158  router cost  18.1%  k=1  r128 cascade +25%
+  0.0169  router cost  19.8%  k=16 r256
+  0.0171  router cost  13.5%  k=4  r64 cascade +25%
+  0.0173  router cost  13.4%  k=16 r128 cascade +10%
+  0.0183  router cost  19.8%  k=4  r256
+  0.0192  router cost  13.4%  k=4  r128 cascade +10%
+  0.0192  router cost  13.2%  k=1  r64 cascade +25%
+  0.0212  router cost  19.4%  k=1  r256
+  0.0222  router cost  13.1%  k=1  r128 cascade +10%
+  0.0223  router cost   8.5%  k=16 r64 cascade +10%
+  0.0246  router cost  10.1%  k=16 r128
+  0.0252  router cost   8.5%  k=4  r64 cascade +10%
+  0.0275  router cost  10.1%  k=4  r128
+  0.0297  router cost   8.2%  k=1  r64 cascade +10%
+  0.0321  router cost   9.7%  k=1  r128
+  0.0327  router cost   5.2%  k=16 r64
+  0.0369  router cost   5.2%  k=4  r64
+  0.0437  router cost   4.9%  k=1  r64
+
+== active 80%: FFN output error / output variance (mean over layers) ==
+  0.0005  router cost   0.0%  oracle
+  0.0019  router cost  28.1%  k=16 r256 cascade +25%
+  0.0019  router cost  28.1%  k=4  r256 cascade +25%
+  0.0021  router cost  27.8%  k=1  r256 cascade +25%
+  0.0022  router cost  18.4%  k=16 r128 cascade +25%
+  0.0023  router cost  18.4%  k=4  r128 cascade +25%
+  0.0025  router cost  13.5%  k=16 r64 cascade +25%
+  0.0026  router cost  18.1%  k=1  r128 cascade +25%
+  0.0027  router cost  13.5%  k=4  r64 cascade +25%
+  0.0028  router cost  23.1%  k=16 r256 cascade +10%
+  0.0030  router cost  13.2%  k=1  r64 cascade +25%
+  0.0030  router cost  23.1%  k=4  r256 cascade +10%
+  0.0033  router cost  22.8%  k=1  r256 cascade +10%
+  0.0038  router cost  13.4%  k=16 r128 cascade +10%
+  0.0042  router cost  13.4%  k=4  r128 cascade +10%
+  0.0049  router cost  13.1%  k=1  r128 cascade +10%
+  0.0049  router cost   8.5%  k=16 r64 cascade +10%
+  0.0056  router cost   8.5%  k=4  r64 cascade +10%
+  0.0058  router cost  19.8%  k=16 r256
+  0.0062  router cost  19.8%  k=4  r256
+  0.0065  router cost   8.2%  k=1  r64 cascade +10%
+  0.0072  router cost  19.4%  k=1  r256
+  0.0085  router cost  10.1%  k=16 r128
+  0.0095  router cost  10.1%  k=4  r128
+  0.0111  router cost   9.7%  k=1  r128
+  0.0112  router cost   5.2%  k=16 r64
+  0.0129  router cost   5.2%  k=4  r64
+  0.0153  router cost   4.9%  k=1  r64

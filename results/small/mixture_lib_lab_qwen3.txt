@@ -1,0 +1,68 @@
+fitted k=4 rank=64
+fitted k=4 rank=128
+fitted k=16 rank=64
+fitted k=16 rank=128
+
+== active 40%, cascade 10%, tail 256: FFN output error / output variance ==
+  0.0724  one basis   rank  64                 beta 1.0
+  0.0694  one basis   rank  64                 beta 0.25
+  0.0564  one basis   rank 128                 beta 1.0
+  0.0539  one basis   rank 128                 beta 0.25
+  0.0415  one basis   rank 256                 beta 1.0
+  0.0395  one basis   rank 256                 beta 0.25
+  0.0648   4 bases    rank  64  inner  256   beta 1.0
+  0.0614   4 bases    rank  64  inner  256   beta 0.25
+  0.0647   4 bases    rank  64  inner  512   beta 1.0
+  0.0615   4 bases    rank  64  inner  512   beta 0.25
+  0.0646   4 bases    rank  64  inner 1024   beta 1.0
+  0.0614   4 bases    rank  64  inner 1024   beta 0.25
+  0.0511   4 bases    rank 128  inner  256   beta 1.0
+  0.0485   4 bases    rank 128  inner  256   beta 0.25
+  0.0510   4 bases    rank 128  inner  512   beta 1.0
+  0.0484   4 bases    rank 128  inner  512   beta 0.25
+  0.0510   4 bases    rank 128  inner 1024   beta 1.0
+  0.0483   4 bases    rank 128  inner 1024   beta 0.25
+  0.0577  16 bases    rank  64  inner  256   beta 1.0
+  0.0550  16 bases    rank  64  inner  256   beta 0.25
+  0.0575  16 bases    rank  64  inner  512   beta 1.0
+  0.0546  16 bases    rank  64  inner  512   beta 0.25
+  0.0576  16 bases    rank  64  inner 1024   beta 1.0
+  0.0547  16 bases    rank  64  inner 1024   beta 0.25
+  0.0475  16 bases    rank 128  inner  256   beta 1.0
+  0.0449  16 bases    rank 128  inner  256   beta 0.25
+  0.0467  16 bases    rank 128  inner  512   beta 1.0
+  0.0440  16 bases    rank 128  inner  512   beta 0.25
+  0.0466  16 bases    rank 128  inner 1024   beta 1.0
+  0.0439  16 bases    rank 128  inner 1024   beta 0.25
+
+== active 60%, cascade 10%, tail 256: FFN output error / output variance ==
+  0.0318  one basis   rank  64                 beta 1.0
+  0.0307  one basis   rank  64                 beta 0.25
+  0.0243  one basis   rank 128                 beta 1.0
+  0.0235  one basis   rank 128                 beta 0.25
+  0.0173  one basis   rank 256                 beta 1.0
+  0.0167  one basis   rank 256                 beta 0.25
+  0.0281   4 bases    rank  64  inner  256   beta 1.0
+  0.0270   4 bases    rank  64  inner  256   beta 0.25
+  0.0281   4 bases    rank  64  inner  512   beta 1.0
+  0.0270   4 bases    rank  64  inner  512   beta 0.25
+  0.0281   4 bases    rank  64  inner 1024   beta 1.0
+  0.0271   4 bases    rank  64  inner 1024   beta 0.25
+  0.0218   4 bases    rank 128  inner  256   beta 1.0
+  0.0209   4 bases    rank 128  inner  256   beta 0.25
+  0.0219   4 bases    rank 128  inner  512   beta 1.0
+  0.0209   4 bases    rank 128  inner  512   beta 0.25
+  0.0219   4 bases    rank 128  inner 1024   beta 1.0
+  0.0209   4 bases    rank 128  inner 1024   beta 0.25
+  0.0249  16 bases    rank  64  inner  256   beta 1.0
+  0.0239  16 bases    rank  64  inner  256   beta 0.25
+  0.0247  16 bases    rank  64  inner  512   beta 1.0
+  0.0238  16 bases    rank  64  inner  512   beta 0.25
+  0.0247  16 bases    rank  64  inner 1024   beta 1.0
+  0.0239  16 bases    rank  64  inner 1024   beta 0.25
+  0.0200  16 bases    rank 128  inner  256   beta 1.0
+  0.0191  16 bases    rank 128  inner  256   beta 0.25
+  0.0197  16 bases    rank 128  inner  512   beta 1.0
+  0.0188  16 bases    rank 128  inner  512   beta 0.25
+  0.0196  16 bases    rank 128  inner 1024   beta 1.0
+  0.0187  16 bases    rank 128  inner 1024   beta 0.25

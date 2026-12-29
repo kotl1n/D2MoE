@@ -1,0 +1,26 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 40%, router rank 128, cascade 10%: FFN output error / output variance ==
+   tail    beta 0.0   beta 0.1  beta 0.25   beta 0.5   beta 1.0
+      0      0.0771     0.0681     0.0641     0.0626     0.0629
+    128      0.0645     0.0595     0.0577     0.0576     0.0590
+    256      0.0582     0.0550     0.0541     0.0547     0.0566
+    512      0.0500     0.0489     0.0493     0.0507     0.0532
+
+== active 60%, router rank 128, cascade 10%: FFN output error / output variance ==
+   tail    beta 0.0   beta 0.1  beta 0.25   beta 0.5   beta 1.0
+      0      0.0349     0.0293     0.0274     0.0266     0.0266
+    128      0.0293     0.0261     0.0251     0.0249     0.0254
+    256      0.0264     0.0242     0.0238     0.0239     0.0246
+    512      0.0224     0.0216     0.0218     0.0223     0.0234
+
+== active 80%, router rank 128, cascade 10%: FFN output error / output variance ==
+   tail    beta 0.0   beta 0.1  beta 0.25   beta 0.5   beta 1.0
+      0      0.0086     0.0067     0.0061     0.0059     0.0059
+    128      0.0072     0.0059     0.0056     0.0055     0.0056
+    256      0.0063     0.0054     0.0052     0.0053     0.0054
+    512      0.0051     0.0047     0.0047     0.0048     0.0051

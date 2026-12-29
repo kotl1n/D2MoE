@@ -129,6 +129,83 @@ def fit_sketch_router(mlp, stats, rank):
     return dict(P=P.cpu(), Q=Q.half().cpu(), tv=tv.cpu(), tc=tc.cpu(), m=stats["m"], dn=stats["dn"])
 
 
+def kmeans(z, k, iters=20, seed=0):
+    g = torch.Generator().manual_seed(seed)
+    cent = z[torch.randperm(len(z), generator=g)[:k].to(z.device)]
+    for _ in range(iters):
+        lab = torch.cdist(z, cent).argmin(1)
+        cent = torch.stack([z[lab == j].mean(0) if (lab == j).any() else cent[j] for j in range(k)])
+    return cent
+
+
+def assign(x, lead, cent):
+    """Cluster of every token: nearest centroid of the normalised leading sketch coordinates."""
+    return torch.cdist(F.normalize(x @ lead.T, dim=1), cent).argmin(1)
+
+
+@torch.no_grad()
+def fit_mixture_router(mlp, x, router, k=8, rank=256, lead=32, inner=1024, shrink=256.0, seed=0, chunk=4096):
+    """`k` local sketch routers, one per cluster of tokens (k-means on the leading sketch coordinates).
+
+    x: a sample of this layer's FFN inputs (n x H); router: its global sketch (fit_sketch_router) of rank at
+    least `inner`.  Each local fit is a reduced-rank regression from the `inner` most important global
+    directions, shrunk towards the global router (weight `shrink`, in tokens).  Per token the cost equals
+    that of a global router of the same rank plus the `lead` x H projection that picks the cluster.
+    """
+    dev = mlp.down_proj.weight.device
+    N, H = mlp.gate_proj.weight.shape
+    W = torch.cat([mlp.gate_proj.weight, mlp.up_proj.weight]).float()
+    inner = min(inner, router["P"].shape[0])
+    P0, Q0 = router["P"][-inner:].to(dev).float(), router["Q"][:, -inner:].to(dev).float()
+    glob = (router["tv"].to(dev) - Q0[:, -rank:].pow(2).sum(1)).clamp_min(1e-12)      # residual of a rank-`rank` router
+    glob_c = router["tc"].to(dev) - (Q0[:N, -rank:] * Q0[N:, -rank:]).sum(1)
+    w = router["dn"].to(dev).sqrt().repeat(2)
+    x = x.to(dev).float()
+    Z = x @ P0.T
+    cent = kmeans(F.normalize(Z[:, -lead:], dim=1), k, seed=seed)
+    lab = assign(x, P0[-lead:], cent)
+    eye = torch.eye(inner, device=dev)
+    out = dict(P=[], Q=[], b=[], v=[], c=[])
+    for j in range(k):
+        xj, zj = x[lab == j], Z[lab == j]
+        n = len(xj)
+        if n < 8:                                              # empty cluster: fall back to the global router
+            out["P"].append(P0[-rank:].cpu())
+            out["Q"].append(Q0[:, -rank:].half().cpu())
+            out["b"].append(torch.zeros(2 * N))
+            out["v"].append(glob.cpu())
+            out["c"].append(glob_c.cpu())
+            continue
+        zm, ym = zj.mean(0), xj.mean(0) @ W.T
+        zc = zj - zm
+        S = (zc.T @ zc + shrink * eye) / (n + shrink)          # sketch covariance inside the cluster
+        K = torch.zeros(2 * N, inner, device=dev)
+        for s0 in range(0, n, chunk):
+            K += (xj[s0:s0 + chunk] @ W.T - ym).T @ zc[s0:s0 + chunk]
+        K = (K + shrink * Q0) / (n + shrink)                   # cross-covariance of pre-activations and sketch
+        e, V = torch.linalg.eigh(S)
+        ihalf = (V * e.clamp_min(1e-6).rsqrt()) @ V.T
+        A = K @ ihalf                                          # regression weights on whitened local coordinates
+        _, Ev = torch.linalg.eigh((A * w[:, None]).T @ (A * w[:, None]))
+        T = ihalf @ Ev[:, -min(rank, inner):]                  # inner x rank: local coordinates from global ones
+        Pj, Qj = T.T @ P0, A @ Ev[:, -min(rank, inner):]
+        second = torch.zeros(2 * N, device=dev)
+        cross = torch.zeros(N, device=dev)
+        for s0 in range(0, n, chunk):
+            err = (xj[s0:s0 + chunk] @ W.T - ym) - (zc[s0:s0 + chunk] @ T) @ Qj.T
+            second += err.pow(2).sum(0)
+            cross += (err[:, :N] * err[:, N:]).sum(0)
+        dof = n / max(n - rank, n / 2)                         # in-sample residuals are optimistic
+        out["v"].append(((second * dof + shrink * glob) / (n + shrink)).cpu())
+        out["c"].append(((cross * dof + shrink * glob_c) / (n + shrink)).cpu())
+        out["P"].append(Pj.cpu())
+        out["Q"].append(Qj.half().cpu())
+        out["b"].append((ym - Qj @ (zm @ T)).cpu())
+    res = {key: torch.stack(val) for key, val in out.items()}
+    return dict(res, lead=P0[-lead:].cpu(), cent=cent.cpu(), m=router["m"], dn=router["dn"], tc=router["tc"],
+                tv=router["tv"])
+
+
 @torch.no_grad()
 def output_basis(stats, device, k):
     """Top-k principal directions of the layer's FFN output."""
@@ -322,24 +399,29 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
 class BlockPatch:
     """Context manager replacing FFN forwards with the block-sparse computation.
 
-    router: 'oracle' (true activations, upper bound) | 'sketch' (rank `rank`) | 'energy' (rank `rank`)
+    router: 'oracle' (true activations, upper bound) | 'sketch' (rank `rank`) | 'mixture' (local sketches of
+            fit_mixture_router) | 'energy' (rank `rank`)
     score:  how the sketch estimate is turned into a neuron's importance: 'bayes' (expected squared
             contribution given the router's residual variance) or 'plain' (plug-in + `unc` bonus)
     cascade: for single-neuron blocks, share of extra candidates whose gate is computed exactly
     comp:   'none' | 'tail' (needs router='sketch') | 'linear'
     frac:   fraction of blocks computed (float or per-layer list); eps: per-token adaptive budget instead
+    beta:   importance = |d|^2 (Var(a) + beta (E[a] - m)^2) for the 'bayes' score.  1 is E[(a - m)^2], right
+            when skipped neurons are filled with their mean; with the posterior-mean 'tail' fill only the
+            uncertainty is lost, and about 0.25 works better
     chunk:  at most this many tokens are routed at once
     """
 
     def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
                  comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None,
-                 target="log", core=False, score="bayes", cascade=0.0, chunk=4096):
+                 target="log", core=False, score="bayes", cascade=0.0, chunk=4096, beta=1.0):
         self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
         self.score_kind, self.cascade = score, cascade
         self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
         self.tail, self.comp_rank, self.comp_out, self.only, self.target = tail, comp_rank, comp_out, only, target
         self.core = core
         self.chunk = chunk                                # longer inputs are processed in pieces (router memory)
+        self.beta = beta
         self.used = []                                    # per call: fraction of neurons computed
 
     def __enter__(self):
@@ -364,9 +446,12 @@ class BlockPatch:
         k_blocks = max(0, min(nb, round(frac * nb)))
         inv = torch.empty_like(perm)
         inv[perm] = torch.arange(N, device=dev)
-        P = Q = vg = vu = cgu = W_e = W_c = U = DtU = None
+        P = Q = vg = vu = cgu = W_e = W_c = U = DtU = mix = None
         if self.router in ("sketch", "energy"):
             P = r["P"][-self.rank:].to(dev)
+        if self.router == "mixture":
+            mix = {k: r[k].to(dev) for k in ("lead", "cent", "P", "b", "v", "c")}
+            mix["Q"] = r["Q"].to(dev)
         if self.router == "sketch":
             Q = r["Q"][:, -self.rank:].to(dev).float()
             rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
@@ -395,18 +480,30 @@ class BlockPatch:
                 return torch.cat([fwd(part) for part in x2.split(self.chunk)]).reshape(shape)
             a = neuron_acts(mlp, x2)
             ahat = None
+            tvg, tvu, tcg = vg, vu, cgu                           # residual (co)variances of this call
             if self.router == "oracle":
                 e = ((a.float() - m) * dn) ** 2
                 score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
-            elif self.router == "sketch":
-                y = (x2.float() @ P.T) @ Q.T
+            elif self.router in ("sketch", "mixture"):
+                if self.router == "sketch":
+                    y = (x2.float() @ P.T) @ Q.T
+                else:                                             # the local router of every token's cluster
+                    xf = x2.float()
+                    lab = assign(xf, mix["lead"], mix["cent"])
+                    y = torch.empty(T, 2 * N, device=dev)
+                    for j in lab.unique().tolist():
+                        t = lab == j
+                        y[t] = (xf[t] @ mix["P"][j].T) @ mix["Q"][j].float().T + mix["b"][j]
+                    tvg, tvu, tcg = mix["v"][lab, :N], mix["v"][lab, N:], mix["c"][lab]
                 g, u = y[:, :N], y[:, N:]
                 if self.score_kind == "bayes":
-                    ahat, e = posterior(activation(mlp), g, u, vg, vu, cgu, m)
+                    ahat, e = posterior(activation(mlp), g, u, tvg, tvu, tcg, m)
+                    if self.beta != 1:
+                        e = (e - (1 - self.beta) * (ahat - m) ** 2).clamp_min(0)
                 else:
                     sg = activation(mlp)(g)
                     ahat = sg * u
-                    e = (ahat - m) ** 2 + self.unc * (sg ** 2 * vu + u ** 2 * vg + vg * vu)
+                    e = (ahat - m) ** 2 + self.unc * (sg ** 2 * tvu + u ** 2 * tvg + tvg * tvu)
                 e = e * dn ** 2
                 score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
             else:
@@ -429,19 +526,20 @@ class BlockPatch:
                     chosen.scatter_(1, idx, have < (1 - eps) * en.sum(1, keepdim=True))
             elif k_blocks:
                 chosen.scatter_(1, score.topk(k_blocks, 1).indices, True)
-            if self.cascade and self.router == "sketch" and bs == 1 and chosen.any():
+            if self.cascade and self.router in ("sketch", "mixture") and bs == 1 and chosen.any():
                 # second look: exact gate for the best (budget + margin) neurons, then choose among them
                 k_t = chosen.sum(1, keepdim=True)                      # budget per token
                 margin = round(self.cascade * N)
                 cand = score.topk(min(nb, int(k_t.max()) + margin), 1).indices
                 n_i = perm[nc:][cand]                                  # block position -> neuron
                 gx = mlp.gate_proj(x2).float().gather(1, n_i)
-                rho = correlation(vg, vu, cgu)[n_i]
-                t = ((gx - g.gather(1, n_i)) / vg.sqrt()[n_i].clamp_min(1e-6)).clamp(-4, 4)   # standardised residual
-                mu = u.gather(1, n_i) + rho * vu.sqrt()[n_i] * t
-                cond = vu[n_i] * (1 - rho * rho)
+                cvg, cvu, ccg = (v.expand(T, N).gather(1, n_i) for v in (tvg, tvu, tcg))
+                rho = correlation(cvg, cvu, ccg)
+                t = ((gx - g.gather(1, n_i)) / cvg.sqrt().clamp_min(1e-6)).clamp(-4, 4)     # standardised residual
+                mu = u.gather(1, n_i) + rho * cvu.sqrt() * t
+                cond = cvu * (1 - rho * rho)
                 sg = activation(mlp)(gx)
-                e2 = (sg * sg * (mu * mu + cond) - 2 * m[n_i] * sg * mu + m[n_i] ** 2).clamp_min(0) * dn[n_i] ** 2
+                e2 = (sg * sg * cond + self.beta * (sg * mu - m[n_i]) ** 2) * dn[n_i] ** 2
                 place = torch.arange(cand.shape[1], device=dev)
                 e2 = torch.where(place < k_t + margin, e2, -1.0)        # only this token's own candidates
                 rank = e2.argsort(1, descending=True).argsort(1)
@@ -471,8 +569,10 @@ class BlockPatch:
         nb, bs = lay["n_blocks"], lay["block"]
         skipped = (1 - used) * N
         c = used * N * 3 * H
-        if self.router == "sketch":
+        if self.router in ("sketch", "mixture"):
             c += self.rank * H + 2 * N * self.rank + min(self.cascade, 1 - used) * N * H     # gate rows of rejected candidates
+            if self.router == "mixture":
+                c += self.routers[0]["lead"].shape[0] * H                                    # picks the cluster
         elif self.router == "energy":
             c += self.rank * H + (2 * self.rank + 1) * nb
             if self.core:
