@@ -3,3 +3,5 @@ TEST experts sphinx-doc__sphinx-9591 applied=True chars=61550 t=555s
 TEST neurons sphinx-doc__sphinx-9591 applied=True chars=61534 t=659s
 TEST gold sphinx-doc__sphinx-9591 applied=True chars=61562 t=779s
 TEST dense pylint-dev__pylint-6903 applied=True chars=18685 t=234s
+TEST experts pylint-dev__pylint-6903 applied=True chars=19239 t=356s
+TEST neurons pylint-dev__pylint-6903 applied=True chars=19239 t=491s

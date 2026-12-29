@@ -1,0 +1,378 @@
+"""Block-sparse MoE conversion of dense GLU feed-forward layers, without gradient training.
+
+A dense FFN is  y = D (act(G x) * (U x)).  Its neurons are reordered into co-activating blocks
+(micro-experts).  Per token a router picks the blocks to compute; the others are replaced by their
+mean activation plus an optional linear compensation.  Everything is fitted in closed form from
+activation statistics of a calibration pass.
+
+Works with any model whose layers expose mlp.gate_proj / up_proj / down_proj (Llama, Qwen, Mistral,
+SmolLM, Muse, ...).  `BlockPatch` simulates the sparse computation by masking, so its outputs are
+exactly what a sparse runtime would produce; `cost()` counts the multiply-adds such a runtime needs.
+"""
+import contextlib
+
+import torch
+import torch.nn.functional as F
+
+
+def activation(mlp):
+    return getattr(mlp, "act_fn", F.silu)
+
+
+def neuron_acts(mlp, x):
+    return activation(mlp)(mlp.gate_proj(x)) * mlp.up_proj(x)
+
+
+# ---------------------------------------------------------------- calibration, pass 1
+
+@torch.no_grad()
+def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=0):
+    """Per layer: mean activation, importance, down-column norms, sampled activation profiles and
+    (optionally) input second moment and centred output covariance."""
+    n_layers = len(mlps)
+    dev = mlps[0].down_proj.weight.device
+    N, H = mlps[0].gate_proj.weight.shape
+    st = [dict(m=torch.zeros(N, dtype=torch.float64, device=dev), absa=torch.zeros(N, dtype=torch.float64, device=dev),
+               prof=[], n=0) for _ in range(n_layers)]
+    if covariances:
+        for s in st:
+            s["Cin"] = torch.zeros(H, H, device=dev)
+            s["Cout"] = torch.zeros(H, H, device=dev)
+            s["mout"] = torch.zeros(H, dtype=torch.float64, device=dev)
+    per_batch = max(1, sample // len(batches))
+    gen = torch.Generator().manual_seed(seed)
+    pick = None
+
+    def hook(i):
+        def f(mod, args, out):
+            s = st[i]
+            x = args[0].reshape(-1, H)
+            a = neuron_acts(mod, x).float()
+            s["m"] += a.sum(0, dtype=torch.float64)
+            s["absa"] += a.abs().sum(0, dtype=torch.float64)
+            s["prof"].append(a[pick].half().cpu())
+            s["n"] += x.shape[0]
+            if covariances:
+                xf, y = x.float(), out.reshape(-1, H).float()
+                s["Cin"].addmm_(xf.T, xf)
+                s["Cout"].addmm_(y.T, y)
+                s["mout"] += y.sum(0, dtype=torch.float64)
+        return f
+
+    handles = [m.register_forward_hook(hook(i)) for i, m in enumerate(mlps)]
+    for row in batches:
+        length = row.shape[-1]
+        pick = torch.randperm(length - 1, generator=gen)[:per_batch] + 1          # position 0 is BOS
+        model_fwd(row)
+    for h in handles:
+        h.remove()
+
+    out = []
+    for i, s in enumerate(st):
+        n = s["n"]
+        dn = mlps[i].down_proj.weight.float().norm(dim=0)
+        d = dict(m=(s["m"] / n).float().cpu(), dn=dn.cpu(), imp=((s["absa"] / n).float() * dn).cpu(),
+                 prof=torch.cat(s["prof"]).T)                                       # neurons x samples
+        if covariances:
+            mu = (s["mout"] / n).float()
+            d["Cin"] = (s["Cin"] / n).cpu()
+            d["Cout"] = (s["Cout"] / n - torch.outer(mu, mu)).cpu()
+        out.append(d)
+        s.clear()
+    return out
+
+
+@torch.no_grad()
+def fit_sketch_router(mlp, stats, rank):
+    """Whitened low-rank estimate of all gate/up pre-activations:  [g; u] ~= Q (P x)."""
+    dev = mlp.down_proj.weight.device
+    N, H = mlp.gate_proj.weight.shape
+    C = stats["Cin"].to(dev).clone()
+    C += torch.eye(H, device=dev) * (C.diagonal().mean() * 1e-4)
+    e, V = torch.linalg.eigh(C)
+    e = e.clamp_min(e.max() * 1e-7)
+    half, ihalf = (V * e.sqrt()) @ V.T, (V * e.rsqrt()) @ V.T
+    W = torch.cat([mlp.gate_proj.weight, mlp.up_proj.weight]).float()
+    w = stats["dn"].to(dev).sqrt().repeat(2)[:, None]
+    B = (W * w) @ half
+    _, Ev = torch.linalg.eigh(B.T @ B)
+    Vr = Ev[:, -min(rank, H):]                    # ascending: the most important directions come last
+    P = Vr.T @ ihalf
+    Q = W @ (half @ Vr)
+    tv = (W @ half).pow(2).sum(1)                 # total variance of each pre-activation
+    return dict(P=P.cpu(), Q=Q.half().cpu(), tv=tv.cpu(), m=stats["m"], dn=stats["dn"])
+
+
+@torch.no_grad()
+def output_basis(stats, device, k):
+    """Top-k principal directions of the layer's FFN output."""
+    _, V = torch.linalg.eigh(stats["Cout"].to(device))
+    return V[:, -min(k, V.shape[1]):].cpu()
+
+
+# ---------------------------------------------------------------- block layout
+
+def balanced_kmeans(X, k, size, iters=10, seed=0):
+    """Spherical k-means with exact cluster sizes (largest-margin-first assignment)."""
+    X = F.normalize(X, dim=1)
+    g = torch.Generator().manual_seed(seed)
+    cent = X[torch.randint(len(X), (1,), generator=g).item()][None]
+    best = X @ cent[0]
+    for _ in range(k - 1):                                    # farthest-point initialisation
+        far = best.argmin()
+        cent = torch.cat([cent, X[far][None]])
+        best = torch.maximum(best, X @ X[far])
+    for _ in range(iters):
+        sim = X @ cent.T
+        lab = torch.full((len(X),), -1, device=X.device)
+        cap = torch.full((k,), size, device=X.device)
+        rest = torch.arange(len(X), device=X.device)
+        while len(rest):
+            s = sim[rest].masked_fill(cap[None] == 0, -1e9)
+            if (cap > 0).sum() == 1:
+                lab[rest] = cap.argmax()
+                break
+            top = s.topk(2, 1)
+            want, margin = top.indices[:, 0], top.values[:, 0] - top.values[:, 1]
+            # accept, per cluster, the most certain candidates up to the remaining capacity
+            order = margin.argsort(descending=True)
+            key = want[order]
+            stable = key.argsort(stable=True)                  # grouped by cluster, margin order kept
+            grouped = order[stable]
+            gkey = want[grouped]
+            first = torch.searchsorted(gkey, torch.arange(k, device=X.device))
+            rank = torch.arange(len(gkey), device=X.device) - first[gkey]
+            take = rank < cap[gkey]
+            lab[rest[grouped[take]]] = gkey[take]
+            cap -= torch.bincount(gkey[take], minlength=k)
+            rest = rest[lab[rest] < 0]
+        cent = torch.zeros_like(cent).index_add_(0, lab, X)
+        cent = F.normalize(cent, dim=1)
+    return lab
+
+
+@torch.no_grad()
+def make_layout(stats, block_size, core_frac, device, iters=8, seed=0):
+    """Neuron permutation: the `core` most important neurons first, then equal blocks of co-activating ones."""
+    N = len(stats["m"])
+    n_blocks = (N - int(core_frac * N)) // block_size
+    n_core = N - n_blocks * block_size
+    imp = stats["imp"].to(device)
+    core = imp.topk(n_core).indices if n_core else torch.empty(0, dtype=torch.long, device=device)
+    is_rest = torch.ones(N, dtype=torch.bool, device=device)
+    is_rest[core] = False
+    rest = is_rest.nonzero().squeeze(1)
+    if block_size == 1:
+        order = rest
+    else:
+        prof = stats["prof"].to(device).float()
+        X = (prof - stats["m"].to(device)[:, None]).abs() * stats["dn"].to(device)[:, None]
+        X = X[rest]
+        X = X - X.mean(0)                        # remove the "everything is loud on this token" axis
+        lab = balanced_kmeans(X, n_blocks, block_size, iters=iters, seed=seed)
+        order = rest[lab.argsort(stable=True)]
+    return dict(perm=torch.cat([core, order]).cpu(), n_core=n_core, n_blocks=n_blocks, block=block_size)
+
+
+# ---------------------------------------------------------------- calibration, pass 2 (closed-form regressions)
+
+def features(z):
+    """[1, z, z^2 - 1] for whitened projections z."""
+    return torch.cat([torch.ones_like(z[:, :1]), z, z * z - 1], 1)
+
+
+@torch.no_grad()
+def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ranks=(256,), comp_rank=256,
+                    comp_out=128, ridge=1e-3, delta=1e-8):
+    """For every layer and layout name:
+       energy[r]:  log block energy  ~  W_e^T features(P_r x)
+       comp:       skipped block output in the top-`comp_out` output basis  ~  W_c (P_rc x)
+    `layouts` is {name: [layout per layer]}."""
+    n_layers = len(mlps)
+    dev = mlps[0].down_proj.weight.device
+    H = mlps[0].down_proj.weight.shape[0]
+    cache = []
+    for i, mlp in enumerate(mlps):
+        U = bases[i][:, -comp_out:].to(dev)
+        M = (U.T @ mlp.down_proj.weight.float())                      # comp_out x N
+        c = dict(P={r: routers[i]["P"][-r:].to(dev) for r in set(energy_ranks) | ({comp_rank} if comp_rank else set())},
+                 m=routers[i]["m"].to(dev), dn=routers[i]["dn"].to(dev), M={}, perm={})
+        for name, lay in layouts.items():
+            perm = lay[i]["perm"].to(dev)
+            c["perm"][name] = perm
+            c["M"][name] = M[:, perm[lay[i]["n_core"]:]].reshape(comp_out, lay[i]["n_blocks"], lay[i]["block"])
+        cache.append(c)
+
+    acc = [dict(xtx={}, xty={}, ztz=0, ztc={}) for _ in range(n_layers)]
+
+    def hook(i):
+        def f(mod, args, out):
+            c, s = cache[i], acc[i]
+            x = args[0].reshape(-1, H)
+            d = (neuron_acts(mod, x).float() - c["m"])
+            xf = x.float()
+            z = {r: xf @ P.T for r, P in c["P"].items()}
+            phi = {r: features(z[r]) for r in energy_ranks}
+            for r in energy_ranks:
+                s["xtx"][r] = s["xtx"].get(r, 0) + phi[r].T @ phi[r]
+            if comp_rank:
+                zc = z[comp_rank]
+                s["ztz"] = s["ztz"] + zc.T @ zc
+            for name, lay in layouts.items():
+                l = lay[i]
+                dp = d[:, c["perm"][name][l["n_core"]:]].reshape(len(x), l["n_blocks"], l["block"])
+                e = ((dp * c["dn"][c["perm"][name][l["n_core"]:]].reshape(l["n_blocks"], l["block"])) ** 2).sum(2)
+                y = torch.log(e + delta)
+                for r in energy_ranks:
+                    s["xty"][name, r] = s["xty"].get((name, r), 0) + phi[r].T @ y
+                if comp_rank:
+                    Y = torch.einsum("tbs,kbs->tbk", dp, c["M"][name])
+                    s["ztc"][name] = s["ztc"].get(name, 0) + torch.einsum("tr,tbk->rbk", zc, Y)
+        return f
+
+    handles = [m.register_forward_hook(hook(i)) for i, m in enumerate(mlps)]
+    for row in batches:
+        model_fwd(row)
+    for h in handles:
+        h.remove()
+
+    fits = [dict(energy={}, comp={}) for _ in range(n_layers)]
+
+    def solve(A, B):
+        A = A.double()
+        A += torch.eye(len(A), device=A.device, dtype=A.dtype) * (A.diagonal().mean() * ridge)
+        return torch.linalg.solve(A, B.double()).float()
+
+    for i in range(n_layers):
+        s = acc[i]
+        for name in layouts:
+            for r in energy_ranks:
+                fits[i]["energy"][name, r] = solve(s["xtx"][r], s["xty"][name, r]).cpu()
+            if comp_rank:
+                rbk = s["ztc"][name]
+                r, b, k = rbk.shape
+                fits[i]["comp"][name] = solve(s["ztz"], rbk.reshape(r, b * k)).reshape(r, b, k).permute(1, 0, 2).half().cpu()
+        acc[i] = None
+    return fits
+
+
+# ---------------------------------------------------------------- simulated sparse forward
+
+class BlockPatch:
+    """Context manager replacing FFN forwards with the block-sparse computation.
+
+    router: 'oracle' (true activations, upper bound) | 'sketch' (rank `rank`) | 'energy' (rank `rank`)
+    comp:   'none' | 'tail' (needs router='sketch') | 'linear'
+    frac:   fraction of blocks computed (float or per-layer list); eps: per-token adaptive budget instead
+    """
+
+    def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
+                 comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None):
+        self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
+        self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
+        self.tail, self.comp_rank, self.comp_out, self.only = tail, comp_rank, comp_out, only
+        self.used = []                                    # per call: fraction of neurons computed
+
+    def __enter__(self):
+        for i, mlp in enumerate(self.mlps):
+            if self.only is None or i in self.only:
+                mlp.forward = self._make(i, mlp)
+        return self
+
+    def __exit__(self, *exc):
+        for mlp in self.mlps:
+            mlp.__dict__.pop("forward", None)
+
+    def _make(self, i, mlp):
+        dev = mlp.down_proj.weight.device
+        lay, r = self.layout[i], self.routers[i]
+        perm = lay["perm"].to(dev)
+        nb, bs, nc = lay["n_blocks"], lay["block"], lay["n_core"]
+        N, H = mlp.gate_proj.weight.shape
+        m, dn = r["m"].to(dev), r["dn"].to(dev)
+        frac = self.frac[i] if isinstance(self.frac, list) else self.frac
+        eps = self.eps[i] if isinstance(self.eps, list) else self.eps
+        k_blocks = max(0, min(nb, round(frac * nb)))
+        inv = torch.empty_like(perm)
+        inv[perm] = torch.arange(N, device=dev)
+        P = Q = vg = vu = W_e = W_c = U = DtU = None
+        if self.router in ("sketch", "energy"):
+            P = r["P"][-self.rank:].to(dev)
+        if self.router == "sketch":
+            Q = r["Q"][:, -self.rank:].to(dev).float()
+            rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
+            vg, vu = rv[:N], rv[N:]
+        if self.router == "energy":
+            W_e = self.fits[i]["energy"][self.name, self.rank].to(dev)
+        if self.comp == "linear":
+            U = self.bases[i][:, -self.comp_out:].to(dev)
+            W_c = self.fits[i]["comp"][self.name].to(dev).float()          # blocks x rank x out
+            Pc = r["P"][-self.comp_rank:].to(dev)
+        if self.comp == "tail":
+            U = self.bases[i][:, -self.tail:].to(dev)
+            DtU = mlp.down_proj.weight.float().T @ U                        # N x tail
+
+        def fwd(x):
+            shape = x.shape
+            x2 = x.reshape(-1, H)
+            T = len(x2)
+            a = neuron_acts(mlp, x2)
+            ahat = None
+            if self.router == "oracle":
+                e = ((a.float() - m) * dn) ** 2
+                score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
+            elif self.router == "sketch":
+                y = (x2.float() @ P.T) @ Q.T
+                g, u = y[:, :N], y[:, N:]
+                sg = activation(mlp)(g)
+                ahat = sg * u
+                e = (ahat - m) ** 2 + self.unc * (sg ** 2 * vu + u ** 2 * vg + vg * vu)
+                e = e * dn ** 2
+                score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
+            else:
+                score = features(x2.float() @ P.T) @ W_e                    # predicted log energy
+            chosen = torch.zeros(T, nb, dtype=torch.bool, device=dev)
+            if eps is not None:
+                if eps <= 0:
+                    chosen[:] = True
+                else:
+                    en = score.exp() if self.router == "energy" else score
+                    top, idx = en.sort(1, descending=True)         # smallest set covering 1 - eps
+                    have = torch.cat([torch.zeros_like(top[:, :1]), top.cumsum(1)[:, :-1]], 1)
+                    chosen.scatter_(1, idx, have < (1 - eps) * en.sum(1, keepdim=True))
+            elif k_blocks:
+                chosen.scatter_(1, score.topk(k_blocks, 1).indices, True)
+            keep_perm = torch.cat([torch.ones(T, nc, dtype=torch.bool, device=dev),
+                                   chosen.repeat_interleave(bs, 1)], 1)
+            keep = keep_perm[:, inv]
+            self.used.append(keep_perm.float().mean().item())
+            out = mlp.down_proj(torch.where(keep, a, m.to(a.dtype)))
+            if self.comp == "tail":
+                rest = torch.where(keep, 0.0, ahat - m)
+                out = out + ((rest @ DtU) @ U.T).to(out.dtype)
+            elif self.comp == "linear":
+                zc = x2.float() @ Pc.T
+                c = torch.einsum("tr,brk->tbk", zc, W_c)
+                c = (c * (~chosen)[..., None]).sum(1)
+                out = out + (c @ U.T).to(out.dtype)
+            return out.reshape(shape)
+
+        return fwd
+
+    def cost(self, H, N, used=None):
+        """Multiply-adds of a sparse runtime relative to the dense FFN (router + active neurons + compensation)."""
+        used = sum(self.used) / len(self.used) if used is None else used
+        lay = self.layout[0]
+        nb, bs = lay["n_blocks"], lay["block"]
+        skipped = (1 - used) * N
+        c = used * N * 3 * H
+        if self.router == "sketch":
+            c += self.rank * H + 2 * N * self.rank
+        elif self.router == "energy":
+            c += self.rank * H + (2 * self.rank + 1) * nb
+        if self.comp == "tail":
+            c += skipped * self.tail + self.tail * H
+        elif self.comp == "linear":
+            shared = self.router in ("sketch", "energy") and self.rank >= self.comp_rank
+            c += (0 if shared else self.comp_rank * H) + skipped / bs * self.comp_rank * self.comp_out + self.comp_out * H
+        return c / (3 * N * H)

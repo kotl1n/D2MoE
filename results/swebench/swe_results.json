@@ -1,4 +1,14 @@
 {
+ "gold": {
+  "django__django-10880": true,
+  "django__django-10973": true,
+  "django__django-11728": true,
+  "django__django-13344": true,
+  "django__django-13810": true,
+  "django__django-16527": true,
+  "scikit-learn__scikit-learn-14894": true,
+  "sphinx-doc__sphinx-9591": true
+ },
  "dense": {
   "django__django-10880": true,
   "django__django-10973": true,
@@ -8,7 +18,8 @@
   "pylint-dev__pylint-6903": true,
   "scikit-learn__scikit-learn-14141": true,
   "scikit-learn__scikit-learn-14894": true,
-  "sphinx-doc__sphinx-9591": true
+  "sphinx-doc__sphinx-9591": true,
+  "sympy__sympy-23950": true
  },
  "experts": {
   "django__django-10880": true,
@@ -16,23 +27,19 @@
   "django__django-11728": false,
   "django__django-13810": true,
   "django__django-16527": true,
+  "pylint-dev__pylint-6903": true,
   "scikit-learn__scikit-learn-14141": true,
   "scikit-learn__scikit-learn-14894": true,
-  "sphinx-doc__sphinx-9591": true
- },
- "gold": {
-  "django__django-10973": true,
-  "django__django-11728": true,
-  "django__django-13344": true,
-  "django__django-13810": true,
-  "django__django-16527": true,
-  "sphinx-doc__sphinx-9591": true
+  "sphinx-doc__sphinx-9591": true,
+  "sympy__sympy-23950": true
  },
  "neurons": {
+  "django__django-10880": true,
   "django__django-10973": false,
   "django__django-11728": false,
   "django__django-13810": true,
   "django__django-16527": true,
+  "scikit-learn__scikit-learn-14141": true,
   "scikit-learn__scikit-learn-14894": true,
   "sphinx-doc__sphinx-9591": true
  }

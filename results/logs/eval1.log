@@ -2,3 +2,4 @@ TEST dense django__django-13810 applied=True chars=17716 t=507s
 TEST experts django__django-13810 applied=True chars=17576 t=633s
 TEST neurons django__django-13810 applied=True chars=17716 t=783s
 TEST gold django__django-13810 applied=True chars=17739 t=918s
+TEST dense django__django-13516 applied=True chars=17771 t=406s

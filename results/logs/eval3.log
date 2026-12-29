@@ -2,3 +2,7 @@ TEST dense django__django-10973 applied=True chars=15821 t=491s
 TEST experts django__django-10973 applied=True chars=15821 t=603s
 TEST neurons django__django-10973 applied=True chars=18357 t=770s
 TEST gold django__django-10973 applied=True chars=15857 t=899s
+TEST dense sympy__sympy-23950 applied=True chars=14119 t=234s
+TEST experts sympy__sympy-23950 applied=True chars=14018 t=292s
+TEST neurons sympy__sympy-23950 applied=True chars=14629 t=360s
+TEST gold sympy__sympy-23950 applied=True chars=13854 t=408s

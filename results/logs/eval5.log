@@ -1,2 +1,4 @@
 TEST dense scikit-learn__scikit-learn-14141 applied=True chars=53038 t=654s
 TEST experts scikit-learn__scikit-learn-14141 applied=True chars=21436 t=909s
+TEST neurons scikit-learn__scikit-learn-14141 applied=True chars=21432 t=1072s
+TEST gold scikit-learn__scikit-learn-14141 applied=True chars=21432 t=1249s
