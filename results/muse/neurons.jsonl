@@ -1,0 +1,17 @@
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "kl": 0.14070623740553856, "top1": 0.8755696614583334, "used": 0.6000100374221802, "cost": 0.7572744799475385}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "plain", "kl": 0.1629431148370107, "top1": 0.8687337239583334, "used": 0.6000100374221802, "cost": 0.7572744799475385}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "cascade": 0.1, "kl": 0.10134927680095036, "top1": 0.8995768229166666, "used": 0.6000100374221802, "cost": 0.7906078132808718}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "rank": 256, "kl": 0.25089169045289356, "top1": 0.8251139322916666, "used": 0.6000100374221802, "cost": 0.6675308902039487}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "rank": 256, "cascade": 0.1, "kl": 0.18071918189525604, "top1": 0.8560384114583334, "used": 0.6000100374221802, "cost": 0.7008642235372821}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "rank": 256, "cascade": 0.25, "kl": 0.1204985963801543, "top1": 0.88623046875, "used": 0.6000100374221802, "cost": 0.750864223537282}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "rank": 512, "cascade": 0.1, "kl": 0.14164655283093452, "top1": 0.876708984375, "used": 0.6000100374221802, "cost": 0.730778753451812}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "rank": 512, "kl": 0.19076716154813766, "top1": 0.85595703125, "used": 0.6000100374221802, "cost": 0.6974454201184787}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "comp": "none", "kl": 0.1478846843043963, "top1": 0.8779296875, "used": 0.6000100374221802, "cost": 0.7196681570802999}
+{"layout": "n1", "router": "sketch", "active": 0.6, "score": "bayes", "tail": 256, "kl": 0.14351924260457358, "top1": 0.8782552083333334, "used": 0.6000100374221802, "cost": 0.7290697377971095}
+{"layout": "n1", "router": "sketch", "active": 0.45, "score": "bayes", "kl": 0.24327507118384042, "top1": 0.8330078125, "used": 0.45002004504203796, "cost": 0.6149762820484291}
+{"layout": "n1", "router": "sketch", "active": 0.45, "score": "bayes", "cascade": 0.1, "kl": 0.19702822218338648, "top1": 0.8509928385416666, "used": 0.45002004504203796, "cost": 0.6483096153817626}
+{"layout": "n1", "router": "sketch", "active": 0.45, "score": "bayes", "rank": 256, "cascade": 0.25, "kl": 0.2577105139692624, "top1": 0.8212890625, "used": 0.45002004504203796, "cost": 0.6085660256381727}
+{"layout": "n1", "router": "sketch", "active": 0.78, "score": "bayes", "kl": 0.06118961330503225, "top1": 0.9228515625, "used": 0.7799980044364929, "cost": 0.928032294807271}
+{"layout": "n1", "router": "sketch", "active": 0.78, "score": "bayes", "cascade": 0.1, "kl": 0.033785611391067505, "top1": 0.9452311197916666, "used": 0.7799980044364929, "cost": 0.9613656281406044}
+{"layout": "n1", "router": "sketch", "active": 0.78, "score": "bayes", "rank": 256, "cascade": 0.1, "kl": 0.062002201254169144, "top1": 0.9203287760416666, "used": 0.7799980044364929, "cost": 0.8716220383970147}
+{"layout": "n1", "router": "oracle", "active": 0.45, "comp": "none", "kl": 0.06108379364013672, "top1": 0.9208984375, "used": 0.45002004504203796, "cost": 0.45002004504203796}

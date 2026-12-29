@@ -1,0 +1,6 @@
+{"mode": "dense", "rank": 0, "active": 1.000, "cascade": 0.00, "tail": 0, "threads": 4, "router_ms": 0.010, "gate_ms": 0.044, "neurons_ms": 19.256, "tail_ms": 0.000, "layer_ms": 19.311, "sink": 0}
+{"mode": "sparse", "rank": 1024, "active": 0.650, "cascade": 0.10, "tail": 1024, "threads": 4, "router_ms": 3.124, "gate_ms": 5.739, "neurons_ms": 9.223, "tail_ms": 2.147, "layer_ms": 20.233, "sink": 0}
+{"mode": "sparse", "rank": 256, "active": 0.650, "cascade": 0.10, "tail": 256, "threads": 4, "router_ms": 1.254, "gate_ms": 5.617, "neurons_ms": 8.804, "tail_ms": 0.637, "layer_ms": 16.312, "sink": 0}
+{"mode": "sparse", "rank": 256, "active": 0.650, "cascade": 0.00, "tail": 256, "threads": 4, "router_ms": 1.278, "gate_ms": 0.108, "neurons_ms": 13.047, "tail_ms": 0.645, "layer_ms": 15.079, "sink": 0}
+{"mode": "sparse", "rank": 256, "active": 0.450, "cascade": 0.10, "tail": 256, "threads": 4, "router_ms": 1.336, "gate_ms": 4.428, "neurons_ms": 6.541, "tail_ms": 0.637, "layer_ms": 12.943, "sink": 0}
+{"mode": "dense", "rank": 0, "active": 1.000, "cascade": 0.00, "tail": 0, "threads": 4, "router_ms": 0.010, "gate_ms": 0.039, "neurons_ms": 19.599, "tail_ms": 0.000, "layer_ms": 19.649, "sink": 0}

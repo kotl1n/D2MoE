@@ -273,14 +273,14 @@ def main():
     plan = {"main": lambda: plan_main(lab), "router": lambda: plan_router(lab), "focus": plan_focus}[args.plan]
     for c in plan():
         if ident(c) not in done:
-            record(lab.evaluate(c))
+            record(lab.evaluate(c, arc=args.plan != "focus"))
     if args.plan == "focus":                       # per-layer budgets for the best practical router
         base = cfg("n1", "sketch", 0.6, "tail", rank=128, score="bayes", cascade=0.1)
         alloc = lab.cached("alloc_focus", lambda: lab.allocate(base, [0.6, 0.45, 0.35], grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004)))
         for target, eps in alloc.items():
             c = dict(base, active=target, tag="adaptive")
             if ident(c) not in done:
-                record(lab.evaluate(c, gsm=True, eps=eps))
+                record(lab.evaluate(c, eps=eps))
     say("PLAN_DONE", args.plan)
 
 

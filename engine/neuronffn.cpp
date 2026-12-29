@@ -54,6 +54,12 @@ static uint16_t* random16(size_t rows, size_t cols, float scale, unsigned seed) 
     return w;
 }
 
+// start loading rows that will be needed soon (the hardware prefetcher cannot guess which row comes next)
+static inline void prefetch_rows(const uint16_t* base, const int* id, int count, size_t row) {
+    for (int j = 0; j < count; j++)
+        for (size_t off = 0; off < 2048; off += 32) _mm_prefetch((const char*)(base + id[j] * row + off), _MM_HINT_T1);
+}
+
 // out[j] = row[j] . x for four arbitrary rows of length n (n % 32 == 0)
 static inline void dot4(const uint16_t* r0, const uint16_t* r1, const uint16_t* r2, const uint16_t* r3, const float* x,
                         int n, float* out) {
@@ -107,6 +113,16 @@ static inline __m512 silu16(__m512 x) {
     return _mm512_div_ps(x, _mm512_add_ps(_mm512_set1_ps(1.f), exp16(_mm512_sub_ps(_mm512_setzero_ps(), x))));
 }
 static inline float silu(float v) { return v / (1.f + std::exp(-v)); }
+
+// put the first `count` indices into increasing order (one pass over a bitmap: cheaper than sorting)
+static void in_order(std::vector<int>& idx, int count) {
+    static std::vector<uint8_t> mark;
+    mark.assign(N, 0);
+    for (int i = 0; i < count; i++) mark[idx[i]] = 1;
+    int k = 0;
+    for (int n = 0; n < N; n++)
+        if (mark[n]) idx[k++] = n;
+}
 
 struct Layer {
     uint16_t *gate, *up, *down, *P, *Q, *DtU, *U;
@@ -222,11 +238,12 @@ int main(int argc, char** argv) {
             }
             double t1 = now();
             if (margin) {                                                 // exact gate for the candidates
-                std::sort(order.begin(), order.begin() + ncand);
+                in_order(order, ncand);
 #pragma omp parallel for schedule(static)
                 for (int i = 0; i < ncand; i += 4) {
                     int id[4];
                     for (int j = 0; j < 4; j++) id[j] = order[std::min(i + j, ncand - 1)];
+                    if (i + 8 <= ncand) prefetch_rows(y.gate, &order[i + 4], 4, H);
                     float v[4];
                     dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
                          y.gate + (size_t)id[3] * H, x, H, v);
@@ -245,7 +262,7 @@ int main(int argc, char** argv) {
                                  [&](int a, int b) { return score[a] > score[b]; });
             }
             chosen.assign(order.begin(), order.begin() + budget);
-            std::sort(chosen.begin(), chosen.end());
+            in_order(chosen, budget);
             double t2 = now();
             for (auto& p : part) std::memset(p, 0, H * sizeof(float));
 #pragma omp parallel for schedule(static)
@@ -253,6 +270,10 @@ int main(int argc, char** argv) {
                 int id[4];
                 for (int j = 0; j < 4; j++) id[j] = chosen[std::min(i + j, budget - 1)];
                 float g[4], u[4], a[4];
+                if (i + 8 <= budget) {
+                    prefetch_rows(y.up, &chosen[i + 4], 4, H);
+                    prefetch_rows(y.down, &chosen[i + 4], 4, H);
+                }
                 if (margin) {
                     for (int j = 0; j < 4; j++) g[j] = gx[id[j]];
                 } else {
