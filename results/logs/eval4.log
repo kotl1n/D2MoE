@@ -1,0 +1,4 @@
+TEST dense django__django-11728 applied=True chars=20278 t=503s
+TEST experts django__django-11728 applied=True chars=19564 t=633s
+TEST neurons django__django-11728 applied=True chars=20349 t=786s
+TEST gold django__django-11728 applied=True chars=21124 t=930s

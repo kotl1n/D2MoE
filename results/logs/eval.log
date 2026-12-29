@@ -1,0 +1,11 @@
+TEST_ERROR pylint-dev__pylint-6903 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR scikit-learn__scikit-learn-14141 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-13516 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-13344 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-13810 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR sphinx-doc__sphinx-9591 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-11728 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-10973 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR scikit-learn__scikit-learn-14894 HTTPError: HTTP Error 401: Unauthorized
+TEST_ERROR django__django-16527 HTTPError: HTTP Error 401: Unauthorized
+Killed

@@ -1,0 +1,3 @@
+TEST gold django__django-13344 applied=True chars=60128 t=572s
+TEST dense django__django-10880 applied=True chars=18513 t=255s
+TEST experts django__django-10880 applied=True chars=18513 t=383s
