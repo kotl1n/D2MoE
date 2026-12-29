@@ -60,7 +60,8 @@ def frac_for(lay, active):
 def patch(cfg, **extra):
     lay = layouts[cfg["layout"]]
     kw = dict(name=cfg["layout"], router=cfg["router"], rank=cfg.get("rank", 1024), comp=cfg.get("comp", "none"),
-              bases=bases, fits=fits, comp_rank=256, comp_out=128, tail=1024)
+              bases=bases, fits=fits, comp_rank=256, comp_out=128, tail=cfg.get("tail", 1024),
+              target=cfg.get("target", "log"))
     if "eps" not in extra:
         kw["frac"] = frac_for(lay[0], cfg["active"])
     return B.BlockPatch(mlps, lay, routers, **kw, **extra)
@@ -79,17 +80,20 @@ def run_kl(cfg):
     return res
 
 
-C = lambda layout, router, active, comp="none", rank=1024: dict(layout=layout, router=router, active=active,
-                                                              comp=comp, rank=rank)
+def C(layout, router, active, comp="none", rank=1024, **extra):
+    return dict(layout=layout, router=router, active=active, comp=comp, rank=rank, **extra)
+
+
 grid = []
 for a in (0.6, 0.78):
     grid += [C(f"b{s}", "oracle", a) for s in SIZES] + [C("n1", "oracle", a)]
     grid += [C(f"b{s}", "sketch", a, "tail") for s in SIZES] + [C("n1", "sketch", a, "tail")]
     grid += [C(f"b{s}", "energy", a, "linear", 512) for s in SIZES]
-grid += [C("b256", "sketch", 0.6, "none"), C("b256", "sketch", 0.6, "tail", 256), C("b256", "sketch", 0.6, "none", 256),
+    grid += [C(f"b{s}", "energy", a, "linear", 512, target="share") for s in SIZES]
+grid += [C("b256", "sketch", 0.6, "none"), C("b256", "sketch", 0.6, "tail", tail=256), C("b256", "sketch", 0.6, "tail", 256),
          C("b256", "sketch", 0.6, "linear", 256), C("b256", "oracle", 0.6, "linear"),
          C("b256", "energy", 0.6, "none", 512), C("b256", "energy", 0.6, "linear", 256),
-         C("b64", "energy", 0.6, "linear", 256), C("b256", "energy", 0.6, "none", 256)]
+         C("b256", "energy", 0.6, "linear", 256, target="share"), C("b64", "energy", 0.6, "linear", 256, target="share")]
 results = [run_kl(c) for c in grid]
 say("GRID_DONE")
 
@@ -118,41 +122,57 @@ def best(active, routers_ok=("sketch", "energy")):
     return min(pool, key=lambda r: r["kl"])
 
 
-keys = ("layout", "router", "active", "comp", "rank")
+KEYS = ("layout", "router", "active", "comp", "rank", "target", "tail")
+
+
+def cfg_of(r):
+    return {k: r[k] for k in KEYS if k in r}
+
+
+def allocate(base_cfg, tag):
+    """Per-layer budgets for one configuration: greedy on per-layer KL sensitivity (as in recal_raw.py)."""
+    val = {"raw": calib[-3:]}
+    vref = reference(lm, head, val)
+    grid_eps = [0.3, 0.1, 0.03, 0.01, 0.002]
+    sens = []
+    for i in range(L):
+        row = []
+        for e in grid_eps:
+            p = patch(base_cfg, eps=[e if j == i else 0.0 for j in range(L)], only={i})
+            with p:
+                r = evaluate(lm, head, val, vref)
+            row.append((sum(p.used) / len(p.used), r["avg"]["kl"]))
+        sens.append(row)
+        if i % 13 == 0:
+            say(tag, "sensitivity layer", i)
+    alloc = {}
+    for target in (0.6, 0.78, 0.45):
+        lo, hi = 1e-8, 100.0
+        for _ in range(60):
+            lam = (lo * hi) ** 0.5
+            ch = [min([(1.0, 0.0, 0.0)] + [(u, k, e) for (u, k), e in zip(row, grid_eps)],
+                      key=lambda c: c[1] + lam * c[0]) for row in sens]
+            if sum(c[0] for c in ch) / L > target:
+                lo = lam
+            else:
+                hi = lam
+        alloc[target] = [c[2] for c in ch]
+    json.dump(alloc, open(f"{ROOT}/alloc_blocks_{tag}.json", "w"))
+    return alloc
+
+
+practical = cfg_of(best(0.6))
+alloc = allocate(practical, "best")
+for target in (0.6, 0.78, 0.45):
+    run_full(dict(practical, active=target), "adaptive", eps=alloc[target])
 for a in (0.6, 0.78):
-    run_full({k: best(a)[k] for k in keys}, "uniform")
+    run_full(cfg_of(best(a)), "uniform")
     cheap = best(a, ("energy",))
     if cheap["router"] != best(a)["router"]:
-        run_full({k: cheap[k] for k in keys}, "uniform-cheap")
-
-# per-layer budgets for the best practical configuration (greedy on KL, as in recal_raw.py)
-val = {"raw": calib[-3:]}
-vref = reference(lm, head, val)
-base_cfg = {k: best(0.6)[k] for k in keys}
-grid_eps = [0.3, 0.1, 0.03, 0.01, 0.002]
-sens = []
-for i in range(L):
-    row = []
-    for e in grid_eps:
-        p = patch(base_cfg, eps=[e if j == i else 0.0 for j in range(L)], only={i})
-        with p:
-            r = evaluate(lm, head, val, vref)
-        row.append((sum(p.used) / len(p.used), r["avg"]["kl"]))
-    sens.append(row)
-    if i % 13 == 0:
-        say("sensitivity layer", i)
-alloc = {}
-for target in (0.6, 0.78, 0.45):
-    lo, hi = 1e-8, 100.0
-    for _ in range(60):
-        lam = (lo * hi) ** 0.5
-        ch = [min([(1.0, 0.0, 0.0)] + [(u, k, e) for (u, k), e in zip(row, grid_eps)], key=lambda c: c[1] + lam * c[0])
-              for row in sens]
-        if sum(c[0] for c in ch) / L > target:
-            lo = lam
-        else:
-            hi = lam
-    alloc[target] = [c[2] for c in ch]
-    json.dump(alloc, open(f"{ROOT}/alloc_blocks.json", "w"))
-    run_full(dict(base_cfg, active=target), "adaptive", eps=alloc[target])
+        run_full(cfg_of(cheap), "uniform-cheap")
+cheap = cfg_of(best(0.6, ("energy",)))
+if cheap["router"] != practical["router"]:
+    alloc = allocate(cheap, "cheap")
+    for target in (0.6, 0.78):
+        run_full(dict(cheap, active=target), "adaptive-cheap", eps=alloc[target])
 say("BLOCKS_DONE")

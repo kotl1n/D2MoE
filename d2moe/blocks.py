@@ -185,7 +185,7 @@ def features(z):
 def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ranks=(256,), comp_rank=256,
                     comp_out=128, ridge=1e-3, delta=1e-8):
     """For every layer and layout name:
-       energy[r]:  log block energy  ~  W_e^T features(P_r x)
+       energy[r]:  log block energy, or sqrt of the block's energy share,  ~  W_e^T features(P_r x)
        comp:       skipped block output in the top-`comp_out` output basis  ~  W_c (P_rc x)
     `layouts` is {name: [layout per layer]}."""
     n_layers = len(mlps)
@@ -222,9 +222,11 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
                 l = lay[i]
                 dp = d[:, c["perm"][name][l["n_core"]:]].reshape(len(x), l["n_blocks"], l["block"])
                 e = ((dp * c["dn"][c["perm"][name][l["n_core"]:]].reshape(l["n_blocks"], l["block"])) ** 2).sum(2)
-                y = torch.log(e + delta)
+                # two targets: log energy, and sqrt of the block's share (focuses the fit on the big blocks)
+                ys = {"log": torch.log(e + delta), "share": (e / (e.sum(1, keepdim=True) + delta)).sqrt()}
                 for r in energy_ranks:
-                    s["xty"][name, r] = s["xty"].get((name, r), 0) + phi[r].T @ y
+                    for target, y in ys.items():
+                        s["xty"][name, r, target] = s["xty"].get((name, r, target), 0) + phi[r].T @ y
                 if comp_rank:
                     Y = torch.einsum("tbs,kbs->tbk", dp, c["M"][name])
                     s["ztc"][name] = s["ztc"].get(name, 0) + torch.einsum("tr,tbk->rbk", zc, Y)
@@ -247,7 +249,8 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
         s = acc[i]
         for name in layouts:
             for r in energy_ranks:
-                fits[i]["energy"][name, r] = solve(s["xtx"][r], s["xty"][name, r]).cpu()
+                for target in ("log", "share"):
+                    fits[i]["energy"][name, r, target] = solve(s["xtx"][r], s["xty"][name, r, target]).cpu()
             if comp_rank:
                 rbk = s["ztc"][name]
                 r, b, k = rbk.shape
@@ -267,10 +270,11 @@ class BlockPatch:
     """
 
     def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
-                 comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None):
+                 comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None,
+                 target="log"):
         self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
         self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
-        self.tail, self.comp_rank, self.comp_out, self.only = tail, comp_rank, comp_out, only
+        self.tail, self.comp_rank, self.comp_out, self.only, self.target = tail, comp_rank, comp_out, only, target
         self.used = []                                    # per call: fraction of neurons computed
 
     def __enter__(self):
@@ -303,7 +307,7 @@ class BlockPatch:
             rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
             vg, vu = rv[:N], rv[N:]
         if self.router == "energy":
-            W_e = self.fits[i]["energy"][self.name, self.rank].to(dev)
+            W_e = self.fits[i]["energy"][self.name, self.rank, self.target].to(dev)
         if self.comp == "linear":
             U = self.bases[i][:, -self.comp_out:].to(dev)
             W_c = self.fits[i]["comp"][self.name].to(dev).float()          # blocks x rank x out
@@ -336,7 +340,10 @@ class BlockPatch:
                 if eps <= 0:
                     chosen[:] = True
                 else:
-                    en = score.exp() if self.router == "energy" else score
+                    if self.router != "energy":
+                        en = score
+                    else:
+                        en = score.exp() if self.target == "log" else score.clamp_min(0) ** 2
                     top, idx = en.sort(1, descending=True)         # smallest set covering 1 - eps
                     have = torch.cat([torch.zeros_like(top[:, :1]), top.cumsum(1)[:, :-1]], 1)
                     chosen.scatter_(1, idx, have < (1 - eps) * en.sum(1, keepdim=True))
