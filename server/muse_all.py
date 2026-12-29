@@ -113,12 +113,15 @@ flat = [dict(perm=torch.arange(N), n_core=0, n_blocks=N, block=1)] * L      # up
 
 def patch(cfg, eps=None, only=None):
     router = cfg["router"]
-    core = 0 if router == "upfirst" else n_core
+    up = router == "upfirst"
+    fill = cfg.get("fill", "int2" if up else "tail")                    # how skipped neurons are accounted for
+    beta = cfg.get("beta", 0.1 if up and fill.startswith("int") else 1.0)
+    core = 0 if up else n_core
     frac = max(0.0, min(1.0, (cfg["active"] * N - core) / (N - core)))
-    return B.BlockPatch(mlps, flat if router == "upfirst" else layouts,
+    return B.BlockPatch(mlps, flat if up else layouts,
                         mixtures if router == "mixture" or cfg.get("local") else routers, bases=bases, name="n1",
-                        router=router, rank=cfg["rank"], comp="tail", tail=SETTINGS["tail"], frac=frac, eps=eps,
-                        cascade=cfg["cascade"], beta=cfg.get("beta", 1.0), only=only)
+                        router=router, rank=cfg["rank"], comp=fill, tail=SETTINGS["tail"], frac=frac, eps=eps,
+                        cascade=cfg["cascade"], beta=beta, only=only)
 
 
 def run_kl(cfg, **extra):
@@ -140,10 +143,13 @@ def C(active, router, rank, cascade, **extra):
     return dict(router=router, active=active, rank=rank, cascade=cascade, **extra)
 
 
-# up-first (exact up everywhere, gate from a sketch) first: by far the best on small models
-grid = [C(0.65, "upfirst", LR // 8, 0.1), C(0.5, "upfirst", LR // 8, 0.1), C(0.35, "upfirst", LR // 8, 0.1),
-        C(0.5, "upfirst", LR // 8, 0.0), C(0.5, "upfirst", LR // 2, 0.1), C(0.5, "upfirst", LR // 32, 0.1),
-        C(0.5, "upfirst", LR // 8, 0.25), C(0.5, "upfirst", LR // 8, 0.1, local=True),
+# up-first (exact up everywhere, gate from a sketch, skipped neurons through a 2-bit down) first: by far the
+# best on small models
+UP = LR // 8
+grid = [C(0.5, "upfirst", UP, 0.25), C(0.35, "upfirst", UP, 0.25), C(0.65, "upfirst", UP, 0.25),
+        C(0.5, "upfirst", UP, 0.1), C(0.35, "upfirst", UP, 0.5), C(0.25, "upfirst", UP, 0.5),
+        C(0.5, "upfirst", UP, 0.25, fill="tail", beta=1.0), C(0.5, "upfirst", UP, 0.25, fill="int4"),
+        C(0.5, "upfirst", LR // 2, 0.25), C(0.5, "upfirst", LR // 32, 0.25), C(0.5, "upfirst", UP, 0.25, beta=0.3),
         C(0.6, "mixture", LR // 2, 0.1), C(0.6, "sketch", R, 0.1), C(0.6, "sketch", R // 4, 0.25),
         C(0.6, "mixture", LR, 0.1), C(0.6, "mixture", LR // 2, 0.25), C(0.6, "mixture", LR // 4, 0.25),
         C(0.45, "sketch", R, 0.1), C(0.45, "mixture", LR // 2, 0.1), C(0.45, "mixture", LR, 0.1),
@@ -153,7 +159,7 @@ results = [run_kl(c) for c in grid]
 say("GRID_DONE")
 
 
-def allocate(cfg, targets=(0.65, 0.5, 0.4)):
+def allocate(cfg, targets=(0.65, 0.5, 0.35)):
     """Per-layer budgets: greedy on per-layer KL sensitivity (eps = share of expected energy left out)."""
     grid_eps = [0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004]
     sens = []
@@ -205,7 +211,7 @@ def best(pred):
 
 if bench:
     record(dict(tag="dense", arc=bench.run_arc(), mmlu=bench.run_mmlu(), gsm8k=bench.run_gsm()))
-upfirst = dict(router="upfirst", active=0.5, rank=LR // 8, cascade=0.1)
+upfirst = dict(router="upfirst", active=0.5, rank=UP, cascade=0.25)
 for tag, cfg in (("upfirst", upfirst), ("local", best(lambda r: r["router"] == "mixture")),
                  ("global", best(lambda r: r["router"] == "sketch"))):
     alloc = allocate(cfg)
@@ -214,22 +220,18 @@ for tag, cfg in (("upfirst", upfirst), ("local", best(lambda r: r["router"] == "
         full(dict(cfg, active=target), eps, f"adaptive-{tag}")
 say("FP16_DONE")
 
-# the gate in int8 (per row, symmetric): gate-first then reads half the bytes of the gate
+# every FFN weight in int8 (rows of gate and up, columns of down): the honest baseline for byte counts
+def int8_(W, dim):
+    scale = W.abs().amax(dim, keepdim=True).clamp_min(1e-12) / 127
+    return (W / scale).round() * scale
+
+
 with torch.no_grad():
     for m in mlps:
-        W = m.gate_proj.weight.float()
-        scale = W.abs().amax(1, keepdim=True).clamp_min(1e-12) / 127
-        m.gate_proj.weight.copy_(((W / scale).round() * scale).to(m.gate_proj.weight.dtype))
+        for w, dim in ((m.gate_proj.weight, 1), (m.up_proj.weight, 1), (m.down_proj.weight, 0)):
+            w.copy_(int8_(w.float(), dim).to(w.dtype))
 k, top1 = divergence()
-record(dict(router="-", active=1.0, gate="int8", kl=k, top1=top1))
-results = [run_kl(C(a, "mixture", LR // 4, 1.0), gate="int8") for a in (0.6, 0.45, 0.35)]
-with torch.no_grad():                        # and up in int8: what up-first reads for every neuron
-    for m in mlps:
-        W = m.up_proj.weight.float()
-        scale = W.abs().amax(1, keepdim=True).clamp_min(1e-12) / 127
-        m.up_proj.weight.copy_(((W / scale).round() * scale).to(m.up_proj.weight.dtype))
-k, top1 = divergence()
-record(dict(router="-", active=1.0, gate="int8", up="int8", kl=k, top1=top1))
+record(dict(router="-", active=1.0, weights="int8", kl=k, top1=top1))
 alloc = json.load(open(os.path.join(ROOT, "alloc_upfirst.json")))
 for target, eps in alloc.items():
     full(dict(upfirst, active=float(target)), eps, "upfirst-int8")

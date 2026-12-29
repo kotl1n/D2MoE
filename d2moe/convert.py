@@ -72,12 +72,20 @@ def calibrate(model, batches, rank=512, tail=256, core_frac=0.13, sample=4096, m
     return art
 
 
-def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None, beta=1.0, router=None):
+def patch(model, art, active=0.65, rank=None, cascade=None, eps=None, only=None, beta=None, router=None,
+          fill=None):
     """Context manager that runs the model's FFNs sparsely. `active` is the share of neurons per token;
     a budget computed by `allocate` for this share is used when present, else every layer gets the same.
     router: 'upfirst' (default: exact `up` for every neuron, the gate estimated from the sketch or the local
-    sketches), 'sketch' (both estimated from one basis per layer) or 'mixture' (both from local bases)."""
+    sketches), 'sketch' (both estimated from one basis per layer) or 'mixture' (both from local bases).
+    fill: how skipped neurons are accounted for: 'int2' / 'int4' (their estimated activations through a
+    low-bit copy of down; default for 'upfirst'), 'tail' (low-rank output basis) or 'none' (their means).
+    cascade: extra share of neurons whose gate is computed exactly; beta: see BlockPatch."""
     router = router or "upfirst"
+    up = router == "upfirst"
+    fill = fill or ("int2" if up else "tail")
+    cascade = (0.25 if up else 0.1) if cascade is None else cascade
+    beta = (0.1 if up and fill.startswith("int") else 1.0) if beta is None else beta
     layouts = art["layouts"]
     if router == "upfirst":                   # exact `up` ranks well by itself: an always-on core only wastes budget
         n = layouts[0]["n_core"] + layouts[0]["n_blocks"]
@@ -88,7 +96,7 @@ def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None, 
     frac = max(0.0, min(1.0, (active * (n_core + n_rest) - n_core) / n_rest))
     routers = art["mixture"] if router != "sketch" and "mixture" in art else art["routers"]
     return B.BlockPatch(mlps_of(model), layouts, routers, bases=art["bases"], name="n1", router=router,
-                        rank=rank or art["rank"], comp="tail", tail=art["tail"], frac=frac, eps=eps,
+                        rank=rank or art["rank"], comp=fill, tail=art["tail"], frac=frac, eps=eps,
                         cascade=cascade, only=only, beta=beta)
 
 

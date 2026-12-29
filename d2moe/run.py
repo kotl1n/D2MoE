@@ -16,9 +16,12 @@ def main():
     ap.add_argument("artifact", help="file written by d2moe.convert")
     ap.add_argument("--active", type=float, default=0.65, help="share of FFN neurons computed per token")
     ap.add_argument("--rank", type=int, help="router rank (default: the rank of the artifact)")
-    ap.add_argument("--cascade", type=float, default=0.1, help="extra share of candidates re-scored with the exact gate")
+    ap.add_argument("--cascade", type=float, help="extra share of candidates re-scored with the exact gate "
+                    "(default 0.25 for upfirst, else 0.1)")
     ap.add_argument("--router", choices=["sketch", "mixture", "upfirst"], help="default: upfirst")
-    ap.add_argument("--beta", type=float, default=1.0, help="weight of the mean offset in the neuron score")
+    ap.add_argument("--fill", choices=["int2", "int4", "tail", "none"], help="skipped neurons (default int2 for "
+                    "upfirst: a 2-bit copy of down)")
+    ap.add_argument("--beta", type=float, help="weight of the mean offset in the neuron score")
     ap.add_argument("--prompt")
     ap.add_argument("--max-new-tokens", type=int, default=200)
     ap.add_argument("--eval", nargs="+", help="text files for KL and top-1 agreement with the dense model")
@@ -27,7 +30,7 @@ def main():
     model, tok = load_model(args.model)
     art = torch.load(args.artifact, map_location="cpu", weights_only=False)
     sparse = patch(model, art, active=args.active, rank=args.rank, cascade=args.cascade, router=args.router,
-                   beta=args.beta)
+                   beta=args.beta, fill=args.fill)
     if args.eval:
         rows = token_chunks(tok, args.eval, args.chunks)
         reference = log_probs(model, rows)

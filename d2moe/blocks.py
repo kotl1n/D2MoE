@@ -664,4 +664,14 @@ class BlockPatch:
         elif self.comp == "linear":
             shared = self.router in ("sketch", "energy") and self.rank >= self.comp_rank
             c += (0 if shared else self.comp_rank * H) + skipped / bs * self.comp_rank * self.comp_out + self.comp_out * H
+        elif self.comp.startswith("int"):
+            c += skipped * H                                  # multiply-adds with low-bit weights
         return c / (3 * N * H)
+
+    def traffic(self, used=None, down_bits=16):
+        """Up-first with int8 gate and up: bytes of FFN weights read per token relative to the dense int8 FFN
+        (the chosen columns of down are read in `down_bits`, the rest through the low-bit fill)."""
+        used = sum(self.used) / len(self.used) if used is None else used
+        fill = int(self.comp[3]) if self.comp.startswith("int") else 0
+        up, gate = 1, used + min(self.cascade, 1 - used)
+        return (up + gate + used * down_bits / 8 + (1 - used) * fill / 8) / 3
