@@ -1,0 +1,6 @@
+{"tag": "all gates exact, tail 256", "kl": 0.03000100119970739, "top1": 0.93017578125, "active": 0.5, "rank": 16, "cascade": 1.0, "tail": 256}
+{"tag": "all gates exact, exact fill", "kl": -8.374194393478973e-10, "top1": 1.0, "active": 0.5, "rank": 16, "cascade": 1.0, "tail": 1024}
+{"tag": "margin 10%, exact fill", "kl": 0.023513237945735455, "top1": 0.94189453125, "active": 0.5, "rank": 16, "cascade": 0.1, "tail": 1024}
+{"tag": "margin 10%, tail 256", "kl": 0.0461004264652729, "top1": 0.9150390625, "active": 0.5, "rank": 16, "cascade": 0.1, "tail": 256}
+{"tag": "margin 10%, tail 64", "kl": 0.050105761270970106, "top1": 0.90869140625, "active": 0.5, "rank": 16, "cascade": 0.1, "tail": 64}
+{"tag": "margin 10%, mean fill", "kl": 0.0539305885322392, "top1": 0.90380859375, "active": 0.5, "rank": 16, "cascade": 0.1, "tail": 0}

@@ -77,9 +77,12 @@ def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None, 
     a budget computed by `allocate` for this share is used when present, else every layer gets the same.
     router: 'upfirst' (default: exact `up` for every neuron, the gate estimated from the sketch or the local
     sketches), 'sketch' (both estimated from one basis per layer) or 'mixture' (both from local bases)."""
-    layouts = art["layouts"]
-    n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
     router = router or "upfirst"
+    layouts = art["layouts"]
+    if router == "upfirst":                   # exact `up` ranks well by itself: an always-on core only wastes budget
+        n = layouts[0]["n_core"] + layouts[0]["n_blocks"]
+        layouts = [dict(perm=torch.arange(n), n_core=0, n_blocks=n, block=1)] * len(layouts)
+    n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
     if eps is None:
         eps = art.get("budgets", {}).get(f"{active:g}")
     frac = max(0.0, min(1.0, (active * (n_core + n_rest) - n_core) / n_rest))

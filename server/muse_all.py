@@ -108,10 +108,15 @@ say("calibration done")
 n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
 
 
+flat = [dict(perm=torch.arange(N), n_core=0, n_blocks=N, block=1)] * L      # up-first needs no always-on core
+
+
 def patch(cfg, eps=None, only=None):
     router = cfg["router"]
-    frac = max(0.0, min(1.0, (cfg["active"] * N - n_core) / n_rest))
-    return B.BlockPatch(mlps, layouts, mixtures if router == "mixture" else routers, bases=bases, name="n1",
+    core = 0 if router == "upfirst" else n_core
+    frac = max(0.0, min(1.0, (cfg["active"] * N - core) / (N - core)))
+    return B.BlockPatch(mlps, flat if router == "upfirst" else layouts,
+                        mixtures if router == "mixture" or cfg.get("local") else routers, bases=bases, name="n1",
                         router=router, rank=cfg["rank"], comp="tail", tail=SETTINGS["tail"], frac=frac, eps=eps,
                         cascade=cfg["cascade"], beta=cfg.get("beta", 1.0), only=only)
 
@@ -138,6 +143,7 @@ def C(active, router, rank, cascade, **extra):
 # up-first (exact up everywhere, gate from a sketch) first: by far the best on small models
 grid = [C(0.65, "upfirst", LR // 8, 0.1), C(0.5, "upfirst", LR // 8, 0.1), C(0.35, "upfirst", LR // 8, 0.1),
         C(0.5, "upfirst", LR // 8, 0.0), C(0.5, "upfirst", LR // 2, 0.1), C(0.5, "upfirst", LR // 32, 0.1),
+        C(0.5, "upfirst", LR // 8, 0.25), C(0.5, "upfirst", LR // 8, 0.1, local=True),
         C(0.6, "mixture", LR // 2, 0.1), C(0.6, "sketch", R, 0.1), C(0.6, "sketch", R // 4, 0.25),
         C(0.6, "mixture", LR, 0.1), C(0.6, "mixture", LR // 2, 0.25), C(0.6, "mixture", LR // 4, 0.25),
         C(0.45, "sketch", R, 0.1), C(0.45, "mixture", LR // 2, 0.1), C(0.45, "mixture", LR, 0.1),

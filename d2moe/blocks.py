@@ -407,6 +407,18 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
 
 # ---------------------------------------------------------------- simulated sparse forward
 
+def quantize_columns(W, bits):
+    """Low-bit copy of a down projection (H x N), one scale per neuron (column)."""
+    if bits == 1:
+        return W.sign() * W.abs().mean(0)
+    if bits == 2:                                       # four levels, step chosen for bell-shaped weights
+        step = 0.9957 * W.std(0).clamp_min(1e-12)
+        return ((W / step).floor().clamp(-2, 1) + 0.5) * step
+    top = 2 ** (bits - 1) - 1
+    step = W.abs().amax(0).clamp_min(1e-12) / top
+    return (W / step).round() * step
+
+
 class BlockPatch:
     """Context manager replacing FFN forwards with the block-sparse computation.
 
@@ -501,6 +513,9 @@ class BlockPatch:
         if self.comp == "tail":
             U = self.bases[i][:, -self.tail:].to(dev)
             DtU = mlp.down_proj.weight.float().T @ U                        # N x tail
+        DQ = None
+        if self.comp.startswith("int"):                  # skipped (or all) neurons through a low-bit copy of down
+            DQ = quantize_columns(mlp.down_proj.weight.data.float(), int(self.comp[3]))
 
         def fwd(x):
             shape = x.shape
@@ -605,7 +620,13 @@ class BlockPatch:
             keep = keep_perm[:, inv]
             self.used.append(keep_perm.float().mean().item())
             out = mlp.down_proj(torch.where(keep, a, m.to(a.dtype)))
-            if self.comp == "tail":
+            if DQ is not None:
+                if self.comp.endswith("all"):             # down of every neuron from the low-bit copy
+                    full = torch.where(keep, a.float(), ahat) - m
+                    out = mlp.down_proj(m.to(a.dtype).expand_as(a)) + (full @ DQ.T).to(out.dtype)
+                else:
+                    out = out + (torch.where(keep, 0.0, ahat - m) @ DQ.T).to(out.dtype)
+            elif self.comp == "tail":
                 rest = torch.where(keep, 0.0, ahat - m)
                 out = out + ((rest @ DtU) @ U.T).to(out.dtype)
             elif self.comp == "linear":
