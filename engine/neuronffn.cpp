@@ -8,6 +8,8 @@
 //
 //   g++ -O3 -march=native -fopenmp neuronffn.cpp -o neuronffn
 //   ./neuronffn --active 0.6 --rank 256 --cascade 0.1 [--layers 2 --tokens 12 --tail 256 --dense]
+// --gatefirst: the exact gate of every neuron comes first and only `up` is sketched (rank can be tiny);
+// --int8gate:  gate rows are stored as int8 with one scale per row (half the bytes of fp16).
 #include <immintrin.h>
 #include <omp.h>
 
@@ -81,6 +83,30 @@ static inline void dot4(const uint16_t* r0, const uint16_t* r1, const uint16_t* 
     out[3] = _mm512_reduce_add_ps(_mm512_add_ps(a3, b3));
 }
 
+static inline __m512 load8(const int8_t* p) {
+    return _mm512_cvtepi32_ps(_mm512_cvtepi8_epi32(_mm_loadu_si128((const __m128i*)p)));
+}
+
+static inline void dot4_int8(const int8_t* r0, const int8_t* r1, const int8_t* r2, const int8_t* r3, const float* x,
+                             int n, float* out) {
+    __m512 a0 = _mm512_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+    for (int i = 0; i < n; i += 32) {
+        __m512 x0 = _mm512_loadu_ps(x + i), x1 = _mm512_loadu_ps(x + i + 16);
+        a0 = _mm512_fmadd_ps(load8(r0 + i), x0, a0);
+        b0 = _mm512_fmadd_ps(load8(r0 + i + 16), x1, b0);
+        a1 = _mm512_fmadd_ps(load8(r1 + i), x0, a1);
+        b1 = _mm512_fmadd_ps(load8(r1 + i + 16), x1, b1);
+        a2 = _mm512_fmadd_ps(load8(r2 + i), x0, a2);
+        b2 = _mm512_fmadd_ps(load8(r2 + i + 16), x1, b2);
+        a3 = _mm512_fmadd_ps(load8(r3 + i), x0, a3);
+        b3 = _mm512_fmadd_ps(load8(r3 + i + 16), x1, b3);
+    }
+    out[0] = _mm512_reduce_add_ps(_mm512_add_ps(a0, b0));
+    out[1] = _mm512_reduce_add_ps(_mm512_add_ps(a1, b1));
+    out[2] = _mm512_reduce_add_ps(_mm512_add_ps(a2, b2));
+    out[3] = _mm512_reduce_add_ps(_mm512_add_ps(a3, b3));
+}
+
 // out += sum_j c[j] row[j]
 static inline void axpy4(const uint16_t* r0, const uint16_t* r1, const uint16_t* r2, const uint16_t* r3, const float* c,
                          int n, float* out) {
@@ -125,14 +151,41 @@ static void in_order(std::vector<int>& idx, int count) {
 }
 
 struct Layer {
-    uint16_t *gate, *up, *down, *P, *Q, *DtU, *U;
+    uint16_t *gate = nullptr, *up, *down, *P, *Q, *DtU, *U;
+    int8_t* gate8 = nullptr;
     std::vector<float> m, dn, sg, su, rho;
 };
+
+static int8_t* random8(size_t rows, size_t cols, unsigned seed) {
+    int8_t* w = alloc<int8_t>(rows * cols);
+#pragma omp parallel for schedule(static)
+    for (size_t r = 0; r < rows; r++) {
+        std::mt19937 gen(seed + r);
+        for (size_t c = 0; c < cols; c += 4) {
+            uint32_t v = gen();
+            for (int k = 0; k < 4 && c + k < cols; k++) w[r * cols + c + k] = (int8_t)(v >> (8 * k));
+        }
+    }
+    return w;
+}
+
+static const float* gscale = nullptr;   // per-row scales of the int8 gate (all layers share random ones)
+
+static inline void gate4(const Layer& y, const int* id, const float* x, float* out) {
+    if (y.gate8) {
+        dot4_int8(y.gate8 + (size_t)id[0] * H, y.gate8 + (size_t)id[1] * H, y.gate8 + (size_t)id[2] * H,
+                  y.gate8 + (size_t)id[3] * H, x, H, out);
+        for (int j = 0; j < 4; j++) out[j] *= gscale[id[j]];
+    } else {
+        dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
+             y.gate + (size_t)id[3] * H, x, H, out);
+    }
+}
 
 int main(int argc, char** argv) {
     int rank = 256, layers = 2, tokens = 12, tail = 256, threads = 0;
     double active = 0.6, cascade = 0.1;
-    bool dense = false;
+    bool dense = false, gatefirst = false, int8gate = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&] { return std::string(argv[++i]); };
@@ -146,6 +199,8 @@ int main(int argc, char** argv) {
         else if (a == "--hidden") H = std::stoi(next());
         else if (a == "--ffn") N = std::stoi(next());
         else if (a == "--dense") dense = true;
+        else if (a == "--gatefirst") gatefirst = true;
+        else if (a == "--int8gate") int8gate = true;
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
     if (threads) omp_set_num_threads(threads);
@@ -156,12 +211,13 @@ int main(int argc, char** argv) {
     std::uniform_real_distribution<float> ur(0.f, 1.f);
     for (int l = 0; l < layers; l++) {
         Layer& y = L[l];
-        y.gate = random16(N, H, 0.012f, 10 * l + 1);
+        if (int8gate) y.gate8 = random8(N, H, 10 * l + 1);
+        else y.gate = random16(N, H, 0.012f, 10 * l + 1);
         y.up = random16(N, H, 0.012f, 10 * l + 2);
         y.down = random16(N, H, 0.012f, 10 * l + 3);
         if (!dense) {
             y.P = random16(rank, H, 0.012f, 10 * l + 4);
-            y.Q = random16(2 * N, rank, 0.012f, 10 * l + 5);
+            y.Q = random16(gatefirst ? N : 2 * N, rank, 0.012f, 10 * l + 5);
             y.DtU = random16(tail, N, 0.012f, 10 * l + 6);
             y.U = random16(tail, H, 0.012f, 10 * l + 7);
         }
@@ -173,10 +229,12 @@ int main(int argc, char** argv) {
 
     const int core = (int)std::lround(0.13 * N);
     const int budget = dense ? N : std::max(core, (int)std::lround(active * N));
-    const int margin = dense ? 0 : (int)std::lround(cascade * N);
+    const int margin = dense || gatefirst ? 0 : (int)std::lround(cascade * N);
     const int ncand = std::min(N, budget + margin);
     const int nt = omp_get_max_threads();
 
+    std::vector<float> scales(N, 0.012f / 40);
+    gscale = scales.data();
     float* x = alloc<float>(H);
     float* out = alloc<float>(H);
     float* z = alloc<float>(rank);
@@ -199,7 +257,40 @@ int main(int argc, char** argv) {
             for (int i = 0; i < H; i++) x[i] = nd(gen);
             double t0 = now();
             std::iota(order.begin(), order.end(), 0);
-            if (!dense) {
+            double t_gate_all = 0;
+            if (gatefirst && !dense) {                                    // exact gate for every neuron
+                double a = now();
+#pragma omp parallel for schedule(static)
+                for (int n = 0; n < N; n += 4) {
+                    int id[4] = {n, n + 1, n + 2, n + 3};
+                    gate4(y, id, x, gx + n);
+                }
+                t_gate_all = now() - a;
+#pragma omp parallel for schedule(static)
+                for (int i = 0; i < rank; i += 4) {
+                    const uint16_t* w = y.P + (size_t)i * H;
+                    dot4(w, w + H, w + 2 * (size_t)H, w + 3 * (size_t)H, x, H, z + i);
+                }
+#pragma omp parallel for schedule(static)
+                for (int n = 0; n < N; n += 4) {
+                    const uint16_t* w = y.Q + (size_t)n * rank;
+                    dot4(w, w + rank, w + 2 * (size_t)rank, w + 3 * (size_t)rank, z, rank, est + n);
+                }
+                // E[(silu(g) u' - m)^2] with u' ~ N(u, su^2)
+#pragma omp parallel for schedule(static)
+                for (int n = 0; n < N; n += 16) {
+                    __m512 sg = silu16(_mm512_loadu_ps(gx + n)), u = _mm512_loadu_ps(est + n);
+                    __m512 su = _mm512_loadu_ps(&y.su[n]), m = _mm512_loadu_ps(&y.m[n]), dn = _mm512_loadu_ps(&y.dn[n]);
+                    __m512 mn = _mm512_mul_ps(sg, u);
+                    __m512 e = _mm512_mul_ps(_mm512_mul_ps(sg, sg), _mm512_fmadd_ps(u, u, _mm512_mul_ps(su, su)));
+                    e = _mm512_fmadd_ps(m, _mm512_sub_ps(m, _mm512_add_ps(mn, mn)), e);
+                    _mm512_storeu_ps(mean + n, mn);
+                    _mm512_storeu_ps(score + n, _mm512_mul_ps(_mm512_max_ps(e, _mm512_setzero_ps()), _mm512_mul_ps(dn, dn)));
+                }
+                for (int n = 0; n < core; n++) score[n] = 1e30f;
+                std::nth_element(order.begin(), order.begin() + budget, order.end(),
+                                 [&](int a, int b) { return score[a] > score[b]; });
+            } else if (!dense) {
 #pragma omp parallel for schedule(static)
                 for (int i = 0; i < rank; i += 4) {
                     const uint16_t* w = y.P + (size_t)i * H;
@@ -245,8 +336,7 @@ int main(int argc, char** argv) {
                     for (int j = 0; j < 4; j++) id[j] = order[std::min(i + j, ncand - 1)];
                     if (i + 8 <= ncand) prefetch_rows(y.gate, &order[i + 4], 4, H);
                     float v[4];
-                    dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
-                         y.gate + (size_t)id[3] * H, x, H, v);
+                    gate4(y, id, x, v);
                     for (int j = 0; j < 4 && i + j < ncand; j++) gx[id[j]] = v[j];
                 }
                 for (int i = 0; i < ncand; i++) {                         // second look: u still uncertain
@@ -274,11 +364,10 @@ int main(int argc, char** argv) {
                     prefetch_rows(y.up, &chosen[i + 4], 4, H);
                     prefetch_rows(y.down, &chosen[i + 4], 4, H);
                 }
-                if (margin) {
+                if (margin || (gatefirst && !dense)) {
                     for (int j = 0; j < 4; j++) g[j] = gx[id[j]];
                 } else {
-                    dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
-                         y.gate + (size_t)id[3] * H, x, H, g);
+                    gate4(y, id, x, g);
                 }
                 dot4(y.up + (size_t)id[0] * H, y.up + (size_t)id[1] * H, y.up + (size_t)id[2] * H,
                      y.up + (size_t)id[3] * H, x, H, u);
@@ -308,8 +397,8 @@ int main(int argc, char** argv) {
             double t4 = now();
             sink += out[0];
             if (tok >= 0) {
-                t_router += t1 - t0;
-                t_gate += t2 - t1;
+                t_router += t1 - t0 - t_gate_all;
+                t_gate += t2 - t1 + t_gate_all;
                 t_neurons += t3 - t2;
                 t_tail += t4 - t3;
                 calls++;
@@ -317,7 +406,8 @@ int main(int argc, char** argv) {
         }
     }
     const double total = (t_router + t_gate + t_neurons + t_tail) / calls;
-    printf("{\"mode\": \"%s\", \"rank\": %d, \"active\": %.3f, \"cascade\": %.2f, \"tail\": %d, \"threads\": %d, "
+    printf("{\"gatefirst\": %s, \"int8gate\": %s, ", gatefirst ? "true" : "false", int8gate ? "true" : "false");
+    printf("\"mode\": \"%s\", \"rank\": %d, \"active\": %.3f, \"cascade\": %.2f, \"tail\": %d, \"threads\": %d, "
            "\"router_ms\": %.3f, \"gate_ms\": %.3f, \"neurons_ms\": %.3f, \"tail_ms\": %.3f, \"layer_ms\": %.3f, \"sink\": %d}\n",
            dense ? "dense" : "sparse", dense ? 0 : rank, (double)budget / N, dense ? 0.0 : cascade, dense ? 0 : tail, nt,
            1e3 * t_router / calls, 1e3 * t_gate / calls, 1e3 * t_neurons / calls, 1e3 * t_tail / calls, 1e3 * total,
