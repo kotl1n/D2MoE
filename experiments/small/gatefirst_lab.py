@@ -36,7 +36,14 @@ def int8_rows(W):
     return (W / s).round() * s
 
 
-def main(path, int8=False):
+def int_blocks(W, bits=4, group=32):
+    """Symmetric quantisation with one scale per `group` consecutive weights (returned dequantised)."""
+    g = W.reshape(W.shape[0], -1, group)
+    s = g.abs().amax(2, keepdim=True).clamp_min(1e-12) / (2 ** (bits - 1) - 1)
+    return ((g / s).round() * s).reshape(W.shape)
+
+
+def main(path, int8=False, quant=None):
     blob = torch.load(path)
     table = {}
     for i in sorted(blob["x"]["fit"]):
@@ -46,14 +53,20 @@ def main(path, int8=False):
         g, u_true = x @ L.G.T, x @ L.U.T
         sg = F.silu(g)
         a = sg * u_true
-        if int8:                                   # gate computed with int8 weights, reused for the chosen neurons
-            sg = F.silu(x @ int8_rows(L.G).T)
-            table.setdefault((1.0, "dense with int8 gate"), []).append(
-                (evaluate(L, D, a, torch.arange(L.N).expand(len(x), -1), sg * u_true), 1.0))
-        for rank in (16, 32, 64, 128):
-            for name, w in (("dn", L.dn),) if int8 else (("dn", L.dn), ("gate strength", L.sens_u)):
-                P, Q, vu = up_sketch(L, rank, w)
-                u = (x @ P.T) @ Q.T
+        if int8:                                   # gate computed with quantised weights, reused for the chosen neurons
+            Gq = int8_rows(L.G) if quant is None else int_blocks(L.G, quant)
+            sg = F.silu(x @ Gq.T)
+            y = a @ D.T
+            err = ((sg * u_true - a) @ D.T).pow(2).sum(1).mean() / (y - y.mean(0)).pow(2).sum(1).mean()
+            table.setdefault((1.0, f"dense with int{quant or 8} gate"), []).append((err.item(), 1.0))
+        for rank in () if "--short" in sys.argv else (0, 16, 64) if quant else (0, 16, 32, 64, 128):
+            for name, w in (("dn", L.dn),) if int8 or rank == 0 else (("dn", L.dn), ("gate strength", L.sens_u)):
+                if rank:
+                    P, Q, vu = up_sketch(L, rank, w)
+                    u = (x @ P.T) @ Q.T
+                else:                                    # no router at all: only the variance of up is known
+                    vu = (L.U @ L.C * L.U).sum(1)
+                    u = torch.zeros_like(sg)
                 mean = sg * u
                 energy = (sg ** 2 * (u ** 2 + vu) - 2 * L.m * mean + L.m ** 2).clamp_min(0) * L.dn ** 2
                 cost = rank * (L.H + L.N) / (3 * L.N * L.H) + 1 / 3
@@ -70,7 +83,7 @@ def main(path, int8=False):
             table.setdefault((frac, "oracle"), []).append(
                 (evaluate(L, D, a, select(L, L.E_test, frac), L.m.expand_as(a)), frac))
         print("layer", i, "done", flush=True)
-    for frac in (0.35, 0.5, 0.65, 1.0):
+    for frac in (0.35, 0.5, 0.65, 1.0) if "--short" not in sys.argv else (1.0,):
         if not any(f == frac for f, n in table):
             continue
         print(f"\n== active {frac:.0%}: FFN output error / output variance ==")
@@ -81,4 +94,5 @@ def main(path, int8=False):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], "--int8" in sys.argv)
+    bits = int(sys.argv[sys.argv.index("--bits") + 1]) if "--bits" in sys.argv else None
+    main(sys.argv[1], "--int8" in sys.argv or bits is not None, bits)

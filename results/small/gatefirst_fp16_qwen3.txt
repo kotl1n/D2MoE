@@ -1,0 +1,38 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 35%: FFN output error / output variance ==
+  0.0328  cost  35.0%  oracle
+  0.0377  cost  62.2%  r128 basis=dn
+  0.0397  cost  62.2%  r128 basis=gate strength
+  0.0461  cost  59.4%  r64 basis=dn
+  0.0475  cost  59.4%  r64 basis=gate strength
+  0.0525  cost  58.1%  r32 basis=dn
+  0.0532  cost  58.1%  r32 basis=gate strength
+  0.0578  cost  57.4%  r16 basis=dn
+  0.0581  cost  57.4%  r16 basis=gate strength
+
+== active 50%: FFN output error / output variance ==
+  0.0113  cost  50.0%  oracle
+  0.0216  cost  72.2%  r128 basis=dn
+  0.0223  cost  72.2%  r128 basis=gate strength
+  0.0257  cost  69.4%  r64 basis=dn
+  0.0262  cost  69.4%  r64 basis=gate strength
+  0.0291  cost  68.1%  r32 basis=dn
+  0.0293  cost  68.1%  r32 basis=gate strength
+  0.0320  cost  67.4%  r16 basis=dn
+  0.0321  cost  67.4%  r16 basis=gate strength
+
+== active 65%: FFN output error / output variance ==
+  0.0032  cost  65.0%  oracle
+  0.0097  cost  82.2%  r128 basis=dn
+  0.0099  cost  82.2%  r128 basis=gate strength
+  0.0114  cost  79.4%  r64 basis=dn
+  0.0115  cost  79.4%  r64 basis=gate strength
+  0.0129  cost  78.1%  r32 basis=dn
+  0.0129  cost  78.1%  r32 basis=gate strength
+  0.0142  cost  77.4%  r16 basis=dn
+  0.0142  cost  77.4%  r16 basis=gate strength

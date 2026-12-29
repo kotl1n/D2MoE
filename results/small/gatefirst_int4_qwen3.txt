@@ -1,0 +1,19 @@
+
+== active 35%: FFN output error / output variance ==
+  0.0328  cost  35.0%  oracle
+  0.0525  cost  59.4%  r64 basis=dn
+  0.0643  cost  57.4%  r16 basis=dn
+  0.0963  cost  56.7%  r0 basis=dn
+
+== active 50%: FFN output error / output variance ==
+  0.0113  cost  50.0%  oracle
+  0.0323  cost  69.4%  r64 basis=dn
+  0.0387  cost  67.4%  r16 basis=dn
+  0.0564  cost  66.7%  r0 basis=dn
+
+== active 65%: FFN output error / output variance ==
+  0.0032  cost  65.0%  oracle
+  0.0181  cost  79.4%  r64 basis=dn
+  0.0209  cost  77.4%  r16 basis=dn
+  0.0285  cost  76.7%  r0 basis=dn
+

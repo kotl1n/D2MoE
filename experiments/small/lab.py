@@ -247,6 +247,7 @@ def main():
     ap.add_argument("--cache", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--plan", default="focus", choices=["main", "router", "focus", "dense"])
+    ap.add_argument("--adaptive", action="store_true", help="also allocate per-layer budgets (slow on CPU)")
     args = ap.parse_args()
     lab = Lab(args.model, args.cache)
     say("model and data ready")
@@ -274,7 +275,7 @@ def main():
     for c in plan():
         if ident(c) not in done:
             record(lab.evaluate(c, arc=args.plan != "focus"))
-    if args.plan == "focus":                       # per-layer budgets for the best practical router
+    if args.plan == "focus" and args.adaptive:      # per-layer budgets for the best practical router
         base = cfg("n1", "sketch", 0.6, "tail", rank=128, score="bayes", cascade=0.1)
         alloc = lab.cached("alloc_focus", lambda: lab.allocate(base, [0.6, 0.45, 0.35], grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004)))
         for target, eps in alloc.items():

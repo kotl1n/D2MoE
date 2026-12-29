@@ -1,0 +1,32 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 35%: FFN output error / output variance ==
+  0.0328  cost  35.0%  oracle
+  0.0377  cost  62.2%  r128 basis=dn
+  0.0461  cost  59.4%  r64 basis=dn
+  0.0526  cost  58.1%  r32 basis=dn
+  0.0579  cost  57.4%  r16 basis=dn
+
+== active 50%: FFN output error / output variance ==
+  0.0113  cost  50.0%  oracle
+  0.0217  cost  72.2%  r128 basis=dn
+  0.0257  cost  69.4%  r64 basis=dn
+  0.0291  cost  68.1%  r32 basis=dn
+  0.0321  cost  67.4%  r16 basis=dn
+
+== active 65%: FFN output error / output variance ==
+  0.0032  cost  65.0%  oracle
+  0.0098  cost  82.2%  r128 basis=dn
+  0.0114  cost  79.4%  r64 basis=dn
+  0.0129  cost  78.1%  r32 basis=dn
+  0.0142  cost  77.4%  r16 basis=dn
+
+
+== dense model with the gate quantised (no neurons skipped): FFN output error / output variance ==
+  0.0001  int8 per row
+  0.0000  int8 per 32 weights
+  0.0068  int4 per 32 weights
