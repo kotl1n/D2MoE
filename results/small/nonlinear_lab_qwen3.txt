@@ -1,0 +1,25 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== rank 64: unexplained share of pre-activation variance (held out) ==
+  0.4937  linear sketch
+  0.4296  +32 more sketch directions
+  0.4918  +32 rand features
+  0.4883  +32 square features
+  0.4886  +32 abs features
+  0.3093  +128 more sketch directions
+  0.4805  +128 rand features
+
+== rank 128: unexplained share of pre-activation variance (held out) ==
+  0.3817  linear sketch
+  0.3431  +32 more sketch directions
+  0.3811  +32 rand features
+  0.3794  +32 square features
+  0.3795  +32 abs features
+  0.2553  +128 more sketch directions
+  0.3786  +128 rand features
+  0.3752  +128 square features
+  0.3761  +128 abs features

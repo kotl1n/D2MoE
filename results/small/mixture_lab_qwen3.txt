@@ -1,0 +1,15 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== rank 64: unexplained share of pre-activation variance (held out) ==
+  0.4925  1 clusters   per layer: 0.527 0.559 0.450 0.445 0.480
+  0.4057  4 clusters   per layer: 0.409 0.477 0.386 0.354 0.401
+  0.3528  16 clusters   per layer: 0.321 0.430 0.348 0.309 0.356
+
+== rank 128: unexplained share of pre-activation variance (held out) ==
+  0.3812  1 clusters   per layer: 0.403 0.448 0.340 0.339 0.376
+  0.3064  4 clusters   per layer: 0.296 0.373 0.288 0.262 0.313
+  0.2681  16 clusters   per layer: 0.235 0.336 0.261 0.228 0.280
