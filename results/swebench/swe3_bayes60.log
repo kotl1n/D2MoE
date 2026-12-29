@@ -1,0 +1,7 @@
+Loading weights:   0%|          | 0/1436 [00:00<?, ?it/s]Loading weights:  18%|█▊        | 257/1436 [00:00<00:00, 2569.43it/s]Loading weights:  37%|███▋      | 526/1436 [00:00<00:00, 2633.11it/s]Loading weights:  56%|█████▌    | 803/1436 [00:00<00:00, 2693.24it/s]Loading weights: 100%|██████████| 1436/1436 [00:00<00:00, 4259.83it/s]
+blk.20.ffn_down A (1, 19968) B (6656, 1) relative delta 0.012893930077552795
+token_embd A (202048, 1) B (6656, 1) relative delta 0.01347776036709547
+LoRA applied to 105 tensors, alpha=None, skipped=[]
+[  1.9 min] routers ready
+[  7.4 min] bayes60 batch 1/4: 8/25 done, 1838 tokens, 330 s
+[ 19.5 min] bayes60 batch 2/4: 16/25 done, 4000 tokens, 722 s

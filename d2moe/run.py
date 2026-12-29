@@ -17,6 +17,8 @@ def main():
     ap.add_argument("--active", type=float, default=0.65, help="share of FFN neurons computed per token")
     ap.add_argument("--rank", type=int, help="router rank (default: the rank of the artifact)")
     ap.add_argument("--cascade", type=float, default=0.1, help="extra share of candidates re-scored with the exact gate")
+    ap.add_argument("--router", choices=["sketch", "mixture"], help="default: mixture if the artifact has one")
+    ap.add_argument("--beta", type=float, default=1.0, help="weight of the mean offset in the neuron score")
     ap.add_argument("--prompt")
     ap.add_argument("--max-new-tokens", type=int, default=200)
     ap.add_argument("--eval", nargs="+", help="text files for KL and top-1 agreement with the dense model")
@@ -24,7 +26,8 @@ def main():
     args = ap.parse_args()
     model, tok = load_model(args.model)
     art = torch.load(args.artifact, map_location="cpu", weights_only=False)
-    sparse = patch(model, art, active=args.active, rank=args.rank, cascade=args.cascade)
+    sparse = patch(model, art, active=args.active, rank=args.rank, cascade=args.cascade, router=args.router,
+                   beta=args.beta)
     if args.eval:
         rows = token_chunks(tok, args.eval, args.chunks)
         reference = log_probs(model, rows)

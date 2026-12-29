@@ -50,22 +50,24 @@ def correlation(vg, vu, cgu):
 # ---------------------------------------------------------------- calibration, pass 1
 
 @torch.no_grad()
-def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=0):
-    """Per layer: mean activation, importance, down-column norms, sampled activation profiles and
-    (optionally) input second moment and centred output covariance."""
+def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=0, inputs=0):
+    """Per layer: mean activation, importance, down-column norms, sampled activation profiles,
+    (optionally) input second moment and centred output covariance, and `inputs` sampled FFN inputs
+    (the training set of fit_mixture_router)."""
     n_layers = len(mlps)
     dev = mlps[0].down_proj.weight.device
     N, H = mlps[0].gate_proj.weight.shape
     st = [dict(m=torch.zeros(N, dtype=torch.float64, device=dev), absa=torch.zeros(N, dtype=torch.float64, device=dev),
-               prof=[], n=0) for _ in range(n_layers)]
+               prof=[], x=[], n=0) for _ in range(n_layers)]
     if covariances:
         for s in st:
             s["Cin"] = torch.zeros(H, H, device=dev)
             s["Cout"] = torch.zeros(H, H, device=dev)
             s["mout"] = torch.zeros(H, dtype=torch.float64, device=dev)
     per_batch = max(1, sample // len(batches))
+    per_batch_x = -(-inputs // len(batches))
     gen = torch.Generator().manual_seed(seed)
-    pick = None
+    pick = pick_x = None
 
     def hook(i):
         def f(mod, args, out):
@@ -75,6 +77,8 @@ def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=
             s["m"] += a.sum(0, dtype=torch.float64)
             s["absa"] += a.abs().sum(0, dtype=torch.float64)
             s["prof"].append(a[pick].half().cpu())
+            if inputs:
+                s["x"].append(x[pick_x].half().cpu())
             s["n"] += x.shape[0]
             if covariances:
                 xf, y = x.float(), out.reshape(-1, H).float()
@@ -87,6 +91,8 @@ def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=
     for row in batches:
         length = row.shape[-1]
         pick = torch.randperm(length - 1, generator=gen)[:per_batch] + 1          # position 0 is BOS
+        if inputs:
+            pick_x = torch.randperm(length - 1, generator=gen)[:per_batch_x] + 1
         model_fwd(row)
     for h in handles:
         h.remove()
@@ -101,6 +107,8 @@ def collect_stats(model_fwd, mlps, batches, sample=4096, covariances=True, seed=
             mu = (s["mout"] / n).float()
             d["Cin"] = (s["Cin"] / n).cpu()
             d["Cout"] = (s["Cout"] / n - torch.outer(mu, mu)).cpu()
+        if inputs:
+            d["x"] = torch.cat(s["x"])[:inputs]
         out.append(d)
         s.clear()
     return out

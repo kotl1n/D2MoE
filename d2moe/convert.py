@@ -45,28 +45,47 @@ def token_chunks(tokenizer, files, n, length=384):
 
 
 @torch.no_grad()
-def calibrate(model, batches, rank=512, tail=256, core_frac=0.13, sample=4096):
-    """One pass over `batches` (token id rows), then closed-form routers for every layer."""
+def calibrate(model, batches, rank=512, tail=256, core_frac=0.13, sample=4096, mixture=0, inner=1024,
+              inputs=16000, log=None):
+    """One pass over `batches` (token id rows), then closed-form routers for every layer.
+    mixture=k also fits `k` local routers of the same rank per layer (one per cluster of tokens)."""
     base, mlps = decoder(model), mlps_of(model)
     dev = mlps[0].down_proj.weight.device
-    stats = B.collect_stats(lambda row: base(input_ids=row[None].to(dev), use_cache=False), mlps, batches, sample=sample)
-    return dict(routers=[B.fit_sketch_router(m, s, rank) for m, s in zip(mlps, stats)],
-                bases=[B.output_basis(s, dev, tail) for s in stats],
-                layouts=[B.make_layout(s, 1, core_frac, "cpu") for s in stats],
-                rank=rank, tail=tail, budgets={})
+    hidden = mlps[0].down_proj.weight.shape[0]
+    inner = min(max(inner, rank), hidden)
+    stats = B.collect_stats(lambda row: base(input_ids=row[None].to(dev), use_cache=False), mlps, batches,
+                            sample=sample, inputs=inputs if mixture else 0)
+    art = dict(routers=[], bases=[], layouts=[], rank=rank, tail=tail, budgets={})
+    if mixture:
+        art["mixture"] = []
+    for i, (m, s) in enumerate(zip(mlps, stats)):
+        router = B.fit_sketch_router(m, s, inner if mixture else rank)
+        if mixture:
+            art["mixture"].append(B.fit_mixture_router(m, s["x"], router, k=mixture, rank=rank, inner=inner))
+            router = dict(router, P=router["P"][-rank:].clone(), Q=router["Q"][:, -rank:].clone())
+        art["routers"].append(router)
+        art["bases"].append(B.output_basis(s, dev, tail))
+        art["layouts"].append(B.make_layout(s, 1, core_frac, "cpu"))
+        stats[i] = None
+        if log:
+            log(f"layer {i}: routers fitted")
+    return art
 
 
-def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None):
+def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None, beta=1.0, router=None):
     """Context manager that runs the model's FFNs sparsely. `active` is the share of neurons per token;
-    a budget computed by `allocate` for this share is used when present, else every layer gets the same."""
+    a budget computed by `allocate` for this share is used when present, else every layer gets the same.
+    router: 'mixture' (default when the artifact has local routers) or 'sketch' (one basis per layer)."""
     layouts = art["layouts"]
     n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
+    router = router or ("mixture" if "mixture" in art else "sketch")
     if eps is None:
         eps = art.get("budgets", {}).get(f"{active:g}")
     frac = max(0.0, min(1.0, (active * (n_core + n_rest) - n_core) / n_rest))
-    return B.BlockPatch(mlps_of(model), layouts, art["routers"], bases=art["bases"], name="n1", router="sketch",
+    routers = art["mixture"] if router == "mixture" else art["routers"]
+    return B.BlockPatch(mlps_of(model), layouts, routers, bases=art["bases"], name="n1", router=router,
                         rank=rank or art["rank"], comp="tail", tail=art["tail"], frac=frac, eps=eps,
-                        cascade=cascade, only=only)
+                        cascade=cascade, only=only, beta=beta)
 
 
 @torch.no_grad()
@@ -87,8 +106,7 @@ def kl(model, rows, reference):
 
 
 @torch.no_grad()
-def allocate(model, art, rows, targets, grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004), rank=None, cascade=0.1,
-             log=print):
+def allocate(model, art, rows, targets, grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004), log=print, **how):
     """Per-layer coverage thresholds: greedy trade of each layer's share of neurons against the KL it causes."""
     mlps = mlps_of(model)
     reference = log_probs(model, rows)
@@ -96,8 +114,7 @@ def allocate(model, art, rows, targets, grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015,
     for i in range(len(mlps)):
         row = []
         for e in grid:
-            p = patch(model, art, rank=rank, cascade=cascade, eps=[e if j == i else 0.0 for j in range(len(mlps))],
-                      only={i})
+            p = patch(model, art, eps=[e if j == i else 0.0 for j in range(len(mlps))], only={i}, **how)
             with p:
                 k, _ = kl(model, rows, reference)
             row.append((sum(p.used) / len(p.used), k))
@@ -134,13 +151,14 @@ def main():
     ap.add_argument("--chunks", type=int, default=64)
     ap.add_argument("--length", type=int, default=384)
     ap.add_argument("--rank", type=int, default=512, help="router rank (at most the hidden size)")
+    ap.add_argument("--mixture", type=int, default=0, help="local routers per layer (one per token cluster), 0: one")
     ap.add_argument("--tail", type=int, default=256)
     ap.add_argument("--budgets", type=float, nargs="*", default=[], help="shares of neurons to allocate per layer for")
     args = ap.parse_args()
     model, tok = load_model(args.model)
     ids = token_chunks(tok, args.text, args.chunks + 4, args.length)
     order = torch.randperm(len(ids), generator=torch.Generator().manual_seed(0))
-    art = calibrate(model, ids[order[4:]], rank=args.rank, tail=args.tail)
+    art = calibrate(model, ids[order[4:]], rank=args.rank, tail=args.tail, mixture=args.mixture, log=print)
     if args.budgets:
         allocate(model, art, ids[order[:4]], args.budgets)
     torch.save(art, args.out)
