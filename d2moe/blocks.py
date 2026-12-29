@@ -468,7 +468,7 @@ class BlockPatch:
         skipped = (1 - used) * N
         c = used * N * 3 * H
         if self.router == "sketch":
-            c += self.rank * H + 2 * N * self.rank + self.cascade * N * H      # gate rows of rejected candidates
+            c += self.rank * H + 2 * N * self.rank + min(self.cascade, 1 - used) * N * H     # gate rows of rejected candidates
         elif self.router == "energy":
             c += self.rank * H + (2 * self.rank + 1) * nb
             if self.core:

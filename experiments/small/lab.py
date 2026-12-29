@@ -54,18 +54,21 @@ class Lab:
         say("built", name)
         return obj
 
-    def prepare(self, sizes, ranks=(64, 256), comp_rank=128, comp_out=128, core_frac=0.13, core_dim=64):
+    def prepare(self, sizes, ranks=(64, 256), comp_rank=128, comp_out=128, core_frac=0.13, core_dim=64,
+                regressions=True):
         calib = self.data["calib"]
         stats = self.cached("stats", lambda: B.collect_stats(self.fwd, self.mlps, calib, sample=4096))
         self.stats = stats
-        self.routers = self.cached("routers", lambda: [B.fit_sketch_router(m, s, self.H) for m, s in zip(self.mlps, stats)])
+        self.routers = self.cached("routers_tc", lambda: [B.fit_sketch_router(m, s, 512) for m, s in zip(self.mlps, stats)])
         self.bases = self.cached("bases", lambda: [B.output_basis(s, "cpu", 256) for s in stats])
-        self.layouts = self.cached("layouts", lambda: {
+        self.layouts = self.cached(f"layouts_{'-'.join(sizes)}", lambda: {
             name: [B.make_layout(s, bs, core_frac, "cpu") for s in stats] for name, bs in sizes.items()})
-        fit_names = [n for n, bs in sizes.items() if bs > 1]
-        self.fits = self.cached("fits", lambda: B.fit_regressions(
-            self.fwd, self.mlps, self.data["reg"], {n: self.layouts[n] for n in fit_names}, self.routers, self.bases,
-            energy_ranks=ranks, comp_rank=comp_rank, comp_out=comp_out, core_dim=core_dim))
+        self.fits = None
+        if regressions:
+            fit_names = [n for n, bs in sizes.items() if bs > 1]
+            self.fits = self.cached("fits", lambda: B.fit_regressions(
+                self.fwd, self.mlps, self.data["reg"], {n: self.layouts[n] for n in fit_names}, self.routers, self.bases,
+                energy_ranks=ranks, comp_rank=comp_rank, comp_out=comp_out, core_dim=core_dim))
         self.comp_rank, self.comp_out = comp_rank, comp_out
 
     # ------------------------------------------------------------ metrics
@@ -137,7 +140,7 @@ class Lab:
         kw = dict(name=cfg["layout"], router=cfg["router"], rank=cfg.get("rank", self.H), comp=cfg.get("comp", "none"),
                   bases=self.bases, fits=self.fits, comp_rank=self.comp_rank, comp_out=self.comp_out,
                   tail=cfg.get("tail", 256), target=cfg.get("target", "log"), core=cfg.get("core", False),
-                  unc=cfg.get("unc", 0.3))
+                  unc=cfg.get("unc", 0.3), score=cfg.get("score", "bayes"), cascade=cfg.get("cascade", 0.0))
         if "eps" not in extra:
             kw["frac"] = self.frac_for(cfg["layout"], cfg["active"])
         return B.BlockPatch(self.mlps, self.layouts[cfg["layout"]], self.routers, **kw, **extra)
@@ -223,24 +226,40 @@ def plan_router(lab):
             yield cfg(lay, "sketch", a, "linear", rank=1024)
 
 
+def plan_focus():
+    """Granularity with an ideal router, then routers for single-neuron selection."""
+    for a in (0.6, 0.78):
+        for lay in ("e4", "e6", "b64", "n1"):
+            yield cfg(lay, "oracle", a)
+    for rank in (64, 128, 256):
+        yield cfg("n1", "sketch", 0.6, "tail", rank=rank, score="plain")
+        yield cfg("n1", "sketch", 0.6, "tail", rank=rank, score="bayes")
+        yield cfg("n1", "sketch", 0.6, "tail", rank=rank, score="bayes", cascade=0.1)
+    yield cfg("n1", "sketch", 0.6, "tail", rank=64, score="bayes", cascade=0.25)
+    for a in (0.45, 0.78):
+        yield cfg("n1", "sketch", a, "tail", rank=128, score="plain")
+        yield cfg("n1", "sketch", a, "tail", rank=128, score="bayes", cascade=0.1)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("model")
     ap.add_argument("--cache", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--plan", default="main", choices=["main", "router", "dense"])
+    ap.add_argument("--plan", default="focus", choices=["main", "router", "focus", "dense"])
     args = ap.parse_args()
     lab = Lab(args.model, args.cache)
     say("model and data ready")
-    lab.prepare(SIZES)
+    if args.plan == "focus":
+        lab.prepare({k: SIZES[k] for k in ("e4", "e6", "b64", "n1")}, regressions=False)
+    else:
+        lab.prepare(SIZES)
     say("calibration ready")
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    done = set()
-    if out.exists():
-        for line in out.read_text().splitlines():
-            r = json.loads(line)
-            done.add(json.dumps({k: r[k] for k in r if k in ("layout", "router", "active", "comp", "rank", "target", "core")}, sort_keys=True))
+    keys = ("layout", "router", "active", "comp", "rank", "target", "core", "score", "cascade", "tag")
+    ident = lambda r: json.dumps({k: r[k] for k in keys if k in r}, sort_keys=True)
+    done = {ident(json.loads(line)) for line in out.read_text().splitlines()} if out.exists() else set()
 
     def record(res):
         with out.open("a") as f:
@@ -251,9 +270,17 @@ def main():
         record(lab.dense())
     if args.plan == "dense":
         return
-    for c in {"main": plan_main, "router": plan_router}[args.plan](lab):
-        if json.dumps(c, sort_keys=True) not in done:
+    plan = {"main": lambda: plan_main(lab), "router": lambda: plan_router(lab), "focus": plan_focus}[args.plan]
+    for c in plan():
+        if ident(c) not in done:
             record(lab.evaluate(c))
+    if args.plan == "focus":                       # per-layer budgets for the best practical router
+        base = cfg("n1", "sketch", 0.6, "tail", rank=128, score="bayes", cascade=0.1)
+        alloc = lab.cached("alloc_focus", lambda: lab.allocate(base, [0.6, 0.45, 0.35], grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004)))
+        for target, eps in alloc.items():
+            c = dict(base, active=target, tag="adaptive")
+            if ident(c) not in done:
+                record(lab.evaluate(c, gsm=True, eps=eps))
     say("PLAN_DONE", args.plan)
 
 

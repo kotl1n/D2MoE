@@ -1,0 +1,305 @@
+// neuronffn: CPU speed of neuron-level sparse FFN with a sketch router, Bayes scoring and an exact-gate cascade.
+//
+// One SwiGLU FFN layer is kept as three row matrices (gate N x H, up N x H, down-columns N x H, fp16).
+// Per token:  z = P x (rank r);  [g; u] ~= Q z;  score = E[(silu(g') u' - m)^2] by 3-point quadrature;
+// optionally the exact gate of the best (budget + margin) neurons is computed and they are re-scored;
+// the chosen neurons are computed exactly, the rest enter through a rank-`tail` estimate of their output.
+// Weights are random: this measures the runtime, not quality.
+//
+//   g++ -O3 -march=native -fopenmp neuronffn.cpp -o neuronffn
+//   ./neuronffn --active 0.6 --rank 256 --cascade 0.1 [--layers 2 --tokens 12 --tail 256 --dense]
+#include <immintrin.h>
+#include <omp.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+static int H = 6656, N = 19968;
+
+static double now() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+template <class T>
+static T* alloc(size_t n) {
+    void* p = nullptr;
+    if (posix_memalign(&p, 64, n * sizeof(T) + 64)) { perror("memalign"); exit(1); }
+    return (T*)p;
+}
+
+static inline uint16_t f2h(float f) { return (uint16_t)_cvtss_sh(f, _MM_FROUND_TO_NEAREST_INT); }
+static inline __m512 load16(const uint16_t* p) { return _mm512_cvtph_ps(_mm256_loadu_si256((const __m256i*)p)); }
+
+// fp16 matrix (rows x cols) filled from a pool of random values, so that generation is quick
+static uint16_t* random16(size_t rows, size_t cols, float scale, unsigned seed) {
+    std::mt19937 gen(seed);
+    std::normal_distribution<float> nd(0.f, scale);
+    std::vector<uint16_t> pool(1 << 20);
+    for (auto& v : pool) v = f2h(nd(gen));
+    uint16_t* w = alloc<uint16_t>(rows * cols);
+#pragma omp parallel for schedule(static)
+    for (size_t r = 0; r < rows; r++) {
+        size_t off = (r * 7919 + seed * 31) % (pool.size() - cols);
+        std::memcpy(w + r * cols, pool.data() + off, cols * 2);
+    }
+    return w;
+}
+
+// out[j] = row[j] . x for four arbitrary rows of length n (n % 32 == 0)
+static inline void dot4(const uint16_t* r0, const uint16_t* r1, const uint16_t* r2, const uint16_t* r3, const float* x,
+                        int n, float* out) {
+    __m512 a0 = _mm512_setzero_ps(), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+    for (int i = 0; i < n; i += 32) {
+        __m512 x0 = _mm512_loadu_ps(x + i), x1 = _mm512_loadu_ps(x + i + 16);
+        a0 = _mm512_fmadd_ps(load16(r0 + i), x0, a0);
+        b0 = _mm512_fmadd_ps(load16(r0 + i + 16), x1, b0);
+        a1 = _mm512_fmadd_ps(load16(r1 + i), x0, a1);
+        b1 = _mm512_fmadd_ps(load16(r1 + i + 16), x1, b1);
+        a2 = _mm512_fmadd_ps(load16(r2 + i), x0, a2);
+        b2 = _mm512_fmadd_ps(load16(r2 + i + 16), x1, b2);
+        a3 = _mm512_fmadd_ps(load16(r3 + i), x0, a3);
+        b3 = _mm512_fmadd_ps(load16(r3 + i + 16), x1, b3);
+    }
+    out[0] = _mm512_reduce_add_ps(_mm512_add_ps(a0, b0));
+    out[1] = _mm512_reduce_add_ps(_mm512_add_ps(a1, b1));
+    out[2] = _mm512_reduce_add_ps(_mm512_add_ps(a2, b2));
+    out[3] = _mm512_reduce_add_ps(_mm512_add_ps(a3, b3));
+}
+
+// out += sum_j c[j] row[j]
+static inline void axpy4(const uint16_t* r0, const uint16_t* r1, const uint16_t* r2, const uint16_t* r3, const float* c,
+                         int n, float* out) {
+    __m512 c0 = _mm512_set1_ps(c[0]), c1 = _mm512_set1_ps(c[1]), c2 = _mm512_set1_ps(c[2]), c3 = _mm512_set1_ps(c[3]);
+    for (int i = 0; i < n; i += 16) {
+        __m512 o = _mm512_loadu_ps(out + i);
+        o = _mm512_fmadd_ps(load16(r0 + i), c0, o);
+        o = _mm512_fmadd_ps(load16(r1 + i), c1, o);
+        o = _mm512_fmadd_ps(load16(r2 + i), c2, o);
+        o = _mm512_fmadd_ps(load16(r3 + i), c3, o);
+        _mm512_storeu_ps(out + i, o);
+    }
+}
+
+static inline __m512 exp16(__m512 x) {
+    x = _mm512_min_ps(_mm512_max_ps(x, _mm512_set1_ps(-80.f)), _mm512_set1_ps(80.f));
+    __m512 t = _mm512_mul_ps(x, _mm512_set1_ps(1.44269504f));
+    __m512 k = _mm512_roundscale_ps(t, _MM_FROUND_TO_NEAREST_INT);
+    __m512 f = _mm512_sub_ps(t, k);
+    __m512 p = _mm512_set1_ps(0.00133336f);
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.00961813f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.0555041f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.240227f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(0.693147f));
+    p = _mm512_fmadd_ps(p, f, _mm512_set1_ps(1.f));
+    return _mm512_scalef_ps(p, k);
+}
+
+static inline __m512 silu16(__m512 x) {
+    return _mm512_div_ps(x, _mm512_add_ps(_mm512_set1_ps(1.f), exp16(_mm512_sub_ps(_mm512_setzero_ps(), x))));
+}
+static inline float silu(float v) { return v / (1.f + std::exp(-v)); }
+
+struct Layer {
+    uint16_t *gate, *up, *down, *P, *Q, *DtU, *U;
+    std::vector<float> m, dn, sg, su, rho;
+};
+
+int main(int argc, char** argv) {
+    int rank = 256, layers = 2, tokens = 12, tail = 256, threads = 0;
+    double active = 0.6, cascade = 0.1;
+    bool dense = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&] { return std::string(argv[++i]); };
+        if (a == "--rank") rank = std::stoi(next());
+        else if (a == "--layers") layers = std::stoi(next());
+        else if (a == "--tokens") tokens = std::stoi(next());
+        else if (a == "--tail") tail = std::stoi(next());
+        else if (a == "--threads") threads = std::stoi(next());
+        else if (a == "--active") active = std::stod(next());
+        else if (a == "--cascade") cascade = std::stod(next());
+        else if (a == "--hidden") H = std::stoi(next());
+        else if (a == "--ffn") N = std::stoi(next());
+        else if (a == "--dense") dense = true;
+        else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
+    }
+    if (threads) omp_set_num_threads(threads);
+    if (H % 32 || N % 16 || rank % 32 || tail % 32) { fprintf(stderr, "need H, rank, tail %% 32 == 0 and N %% 16 == 0\n"); return 1; }
+
+    std::vector<Layer> L(layers);
+    std::mt19937 gen(5);
+    std::uniform_real_distribution<float> ur(0.f, 1.f);
+    for (int l = 0; l < layers; l++) {
+        Layer& y = L[l];
+        y.gate = random16(N, H, 0.012f, 10 * l + 1);
+        y.up = random16(N, H, 0.012f, 10 * l + 2);
+        y.down = random16(N, H, 0.012f, 10 * l + 3);
+        if (!dense) {
+            y.P = random16(rank, H, 0.012f, 10 * l + 4);
+            y.Q = random16(2 * N, rank, 0.012f, 10 * l + 5);
+            y.DtU = random16(tail, N, 0.012f, 10 * l + 6);
+            y.U = random16(tail, H, 0.012f, 10 * l + 7);
+        }
+        for (auto* v : {&y.m, &y.dn, &y.sg, &y.su, &y.rho}) {
+            v->resize(N);
+            for (auto& e : *v) e = ur(gen);
+        }
+    }
+
+    const int core = (int)std::lround(0.13 * N);
+    const int budget = dense ? N : std::max(core, (int)std::lround(active * N));
+    const int margin = dense ? 0 : (int)std::lround(cascade * N);
+    const int ncand = std::min(N, budget + margin);
+    const int nt = omp_get_max_threads();
+
+    float* x = alloc<float>(H);
+    float* out = alloc<float>(H);
+    float* z = alloc<float>(rank);
+    float* est = alloc<float>(2 * N);
+    float* score = alloc<float>(N);
+    float* mean = alloc<float>(N);
+    float* gx = alloc<float>(N);
+    float* coef = alloc<float>(N);
+    float* tc = alloc<float>(tail + 16);
+    std::vector<float*> part(nt);
+    for (auto& p : part) p = alloc<float>(std::max(H, tail));
+    std::vector<int> order(N), chosen;
+    std::normal_distribution<float> nd(0.f, 1.f);
+
+    double t_router = 0, t_gate = 0, t_neurons = 0, t_tail = 0, sink = 0;
+    int calls = 0;
+    for (int tok = -1; tok < tokens; tok++) {
+        for (int l = 0; l < layers; l++) {
+            Layer& y = L[l];
+            for (int i = 0; i < H; i++) x[i] = nd(gen);
+            double t0 = now();
+            std::iota(order.begin(), order.end(), 0);
+            if (!dense) {
+#pragma omp parallel for schedule(static)
+                for (int i = 0; i < rank; i += 4) {
+                    const uint16_t* w = y.P + (size_t)i * H;
+                    dot4(w, w + H, w + 2 * (size_t)H, w + 3 * (size_t)H, x, H, z + i);
+                }
+#pragma omp parallel for schedule(static)
+                for (int n = 0; n < 2 * N; n += 4) {
+                    const uint16_t* w = y.Q + (size_t)n * rank;
+                    dot4(w, w + rank, w + 2 * (size_t)rank, w + 3 * (size_t)rank, z, rank, est + n);
+                }
+                // Bayes score: E[(silu(g') u' - m)^2] and the posterior mean, 3-point Gauss-Hermite
+                const float nodes[3] = {-1.7320508f, 0.f, 1.7320508f}, weights[3] = {1.f / 6, 2.f / 3, 1.f / 6};
+#pragma omp parallel for schedule(static)
+                for (int n = 0; n < N; n += 16) {
+                    __m512 g = _mm512_loadu_ps(est + n), u = _mm512_loadu_ps(est + N + n);
+                    __m512 sg = _mm512_loadu_ps(&y.sg[n]), su = _mm512_loadu_ps(&y.su[n]), rho = _mm512_loadu_ps(&y.rho[n]);
+                    __m512 m = _mm512_loadu_ps(&y.m[n]), dn = _mm512_loadu_ps(&y.dn[n]);
+                    __m512 rsu = _mm512_mul_ps(rho, su);
+                    __m512 cond = _mm512_mul_ps(_mm512_mul_ps(su, su),
+                                                _mm512_sub_ps(_mm512_set1_ps(1.f), _mm512_mul_ps(rho, rho)));
+                    __m512 e1 = _mm512_setzero_ps(), e2 = e1;
+                    for (int q = 0; q < 3; q++) {
+                        __m512 node = _mm512_set1_ps(nodes[q]), w = _mm512_set1_ps(weights[q]);
+                        __m512 s = silu16(_mm512_fmadd_ps(sg, node, g));
+                        __m512 mu = _mm512_fmadd_ps(rsu, node, u);
+                        e1 = _mm512_fmadd_ps(w, _mm512_mul_ps(s, mu), e1);
+                        e2 = _mm512_fmadd_ps(w, _mm512_mul_ps(_mm512_mul_ps(s, s), _mm512_fmadd_ps(mu, mu, cond)), e2);
+                    }
+                    __m512 e = _mm512_fmadd_ps(m, _mm512_sub_ps(m, _mm512_add_ps(e1, e1)), e2);
+                    _mm512_storeu_ps(mean + n, e1);
+                    _mm512_storeu_ps(score + n, _mm512_mul_ps(_mm512_max_ps(e, _mm512_setzero_ps()), _mm512_mul_ps(dn, dn)));
+                }
+                for (int n = 0; n < core; n++) score[n] = 1e30f;          // the always-on core
+                std::nth_element(order.begin(), order.begin() + ncand, order.end(),
+                                 [&](int a, int b) { return score[a] > score[b]; });
+            }
+            double t1 = now();
+            if (margin) {                                                 // exact gate for the candidates
+                std::sort(order.begin(), order.begin() + ncand);
+#pragma omp parallel for schedule(static)
+                for (int i = 0; i < ncand; i += 4) {
+                    int id[4];
+                    for (int j = 0; j < 4; j++) id[j] = order[std::min(i + j, ncand - 1)];
+                    float v[4];
+                    dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
+                         y.gate + (size_t)id[3] * H, x, H, v);
+                    for (int j = 0; j < 4 && i + j < ncand; j++) gx[id[j]] = v[j];
+                }
+                for (int i = 0; i < ncand; i++) {                         // second look: u still uncertain
+                    const int n = order[i];
+                    const float t = std::clamp((gx[n] - est[n]) / std::max(y.sg[n], 1e-6f), -4.f, 4.f);
+                    const float mu = est[N + n] + y.rho[n] * y.su[n] * t;
+                    const float cond = y.su[n] * y.su[n] * (1 - y.rho[n] * y.rho[n]);
+                    const float s = silu(gx[n]);
+                    mean[n] = s * mu;
+                    score[n] = n < core ? 1e30f : std::max(0.f, s * s * (mu * mu + cond) - 2 * y.m[n] * s * mu + y.m[n] * y.m[n]) * y.dn[n] * y.dn[n];
+                }
+                std::nth_element(order.begin(), order.begin() + budget, order.begin() + ncand,
+                                 [&](int a, int b) { return score[a] > score[b]; });
+            }
+            chosen.assign(order.begin(), order.begin() + budget);
+            std::sort(chosen.begin(), chosen.end());
+            double t2 = now();
+            for (auto& p : part) std::memset(p, 0, H * sizeof(float));
+#pragma omp parallel for schedule(static)
+            for (int i = 0; i < budget; i += 4) {
+                int id[4];
+                for (int j = 0; j < 4; j++) id[j] = chosen[std::min(i + j, budget - 1)];
+                float g[4], u[4], a[4];
+                if (margin) {
+                    for (int j = 0; j < 4; j++) g[j] = gx[id[j]];
+                } else {
+                    dot4(y.gate + (size_t)id[0] * H, y.gate + (size_t)id[1] * H, y.gate + (size_t)id[2] * H,
+                         y.gate + (size_t)id[3] * H, x, H, g);
+                }
+                dot4(y.up + (size_t)id[0] * H, y.up + (size_t)id[1] * H, y.up + (size_t)id[2] * H,
+                     y.up + (size_t)id[3] * H, x, H, u);
+                for (int j = 0; j < 4; j++) a[j] = i + j < budget ? silu(g[j]) * u[j] : 0.f;
+                axpy4(y.down + (size_t)id[0] * H, y.down + (size_t)id[1] * H, y.down + (size_t)id[2] * H,
+                      y.down + (size_t)id[3] * H, a, H, part[omp_get_thread_num()]);
+            }
+            for (int i = 0; i < H; i++) {
+                float v = 0;
+                for (int t = 0; t < nt; t++) v += part[t][i];
+                out[i] = v;
+            }
+            double t3 = now();
+            if (!dense && tail) {                                         // skipped neurons through a rank-`tail` map
+                for (int n = 0; n < N; n++) coef[n] = mean[n] - y.m[n];
+                for (int n : chosen) coef[n] = 0.f;
+#pragma omp parallel for schedule(static)
+                for (int k = 0; k < tail; k += 4) {
+                    const uint16_t* w = y.DtU + (size_t)k * N;
+                    dot4(w, w + N, w + 2 * (size_t)N, w + 3 * (size_t)N, coef, N, tc + k);
+                }
+                for (int k = 0; k < tail; k += 4) {
+                    const uint16_t* w = y.U + (size_t)k * H;
+                    axpy4(w, w + H, w + 2 * (size_t)H, w + 3 * (size_t)H, tc + k, H, out);
+                }
+            }
+            double t4 = now();
+            sink += out[0];
+            if (tok >= 0) {
+                t_router += t1 - t0;
+                t_gate += t2 - t1;
+                t_neurons += t3 - t2;
+                t_tail += t4 - t3;
+                calls++;
+            }
+        }
+    }
+    const double total = (t_router + t_gate + t_neurons + t_tail) / calls;
+    printf("{\"mode\": \"%s\", \"rank\": %d, \"active\": %.3f, \"cascade\": %.2f, \"tail\": %d, \"threads\": %d, "
+           "\"router_ms\": %.3f, \"gate_ms\": %.3f, \"neurons_ms\": %.3f, \"tail_ms\": %.3f, \"layer_ms\": %.3f, \"sink\": %d}\n",
+           dense ? "dense" : "sparse", dense ? 0 : rank, (double)budget / N, dense ? 0.0 : cascade, dense ? 0 : tail, nt,
+           1e3 * t_router / calls, 1e3 * t_gate / calls, 1e3 * t_neurons / calls, 1e3 * t_tail / calls, 1e3 * total,
+           (int)std::isnan(sink));
+    return 0;
+}
