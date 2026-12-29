@@ -1,0 +1,35 @@
+blk.20.ffn_down A (1, 19968) B (6656, 1) relative delta 0.012893930077552795
+token_embd A (202048, 1) B (6656, 1) relative delta 0.01347776036709547
+LoRA applied to 105 tensors, alpha=None, skipped=[]
+[  1.3 min] model and routers loaded
+[  2.0 min] layouts built 2595 17373
+[  2.3 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'kl': 0.1407, 'top1': 0.8756, 'used': 0.6, 'cost': 0.7573}
+[  2.5 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'plain', 'kl': 0.1629, 'top1': 0.8687, 'used': 0.6, 'cost': 0.7573}
+[  2.8 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'cascade': 0.1, 'kl': 0.1013, 'top1': 0.8996, 'used': 0.6, 'cost': 0.7906}
+[  3.0 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'rank': 256, 'kl': 0.2509, 'top1': 0.8251, 'used': 0.6, 'cost': 0.6675}
+[  3.4 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'rank': 256, 'cascade': 0.1, 'kl': 0.1807, 'top1': 0.856, 'used': 0.6, 'cost': 0.7009}
+[  3.8 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'rank': 256, 'cascade': 0.25, 'kl': 0.1205, 'top1': 0.8862, 'used': 0.6, 'cost': 0.7509}
+[  4.2 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'rank': 512, 'cascade': 0.1, 'kl': 0.1416, 'top1': 0.8767, 'used': 0.6, 'cost': 0.7308}
+[  4.4 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'rank': 512, 'kl': 0.1908, 'top1': 0.856, 'used': 0.6, 'cost': 0.6974}
+[  4.6 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'comp': 'none', 'kl': 0.1479, 'top1': 0.8779, 'used': 0.6, 'cost': 0.7197}
+[  4.8 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'tail': 256, 'kl': 0.1435, 'top1': 0.8783, 'used': 0.6, 'cost': 0.7291}
+[  5.1 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.45, 'score': 'bayes', 'kl': 0.2433, 'top1': 0.833, 'used': 0.45, 'cost': 0.615}
+[  5.4 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.45, 'score': 'bayes', 'cascade': 0.1, 'kl': 0.197, 'top1': 0.851, 'used': 0.45, 'cost': 0.6483}
+[  5.7 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.45, 'score': 'bayes', 'rank': 256, 'cascade': 0.25, 'kl': 0.2577, 'top1': 0.8213, 'used': 0.45, 'cost': 0.6086}
+[  6.0 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.78, 'score': 'bayes', 'kl': 0.0612, 'top1': 0.9229, 'used': 0.78, 'cost': 0.928}
+[  6.4 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.78, 'score': 'bayes', 'cascade': 0.1, 'kl': 0.0338, 'top1': 0.9452, 'used': 0.78, 'cost': 0.9614}
+[  6.8 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.78, 'score': 'bayes', 'rank': 256, 'cascade': 0.1, 'kl': 0.062, 'top1': 0.9203, 'used': 0.78, 'cost': 0.8716}
+[  6.9 min] KL {'layout': 'n1', 'router': 'oracle', 'active': 0.45, 'comp': 'none', 'kl': 0.0611, 'top1': 0.9209, 'used': 0.45, 'cost': 0.45}
+[  6.9 min] GRID_DONE
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[  7.2 min] best sensitivity layer 0 [(0.15, 0.001), (0.18, 0.001), (0.23, 0.0006), (0.34, 0.0006), (0.52, 0.0005), (0.68, 0.0004), (0.81, 0.0004)]
+[ 10.2 min] best sensitivity layer 13 [(0.16, 0.0019), (0.21, 0.0016), (0.31, 0.0011), (0.49, 0.0007), (0.71, 0.0004), (0.86, 0.0003), (0.95, 0.0002)]
+[ 13.1 min] best sensitivity layer 26 [(0.18, 0.0081), (0.25, 0.0063), (0.35, 0.004), (0.53, 0.0018), (0.74, 0.0006), (0.88, 0.0002), (0.95, 0.0002)]
+[ 16.1 min] best sensitivity layer 39 [(0.17, 0.012), (0.23, 0.009), (0.34, 0.0058), (0.51, 0.0028), (0.73, 0.0009), (0.88, 0.0002), (0.95, 0.0001)]
+[ 18.8 min] best target 0.6 planned used 0.6
+[ 18.8 min] best target 0.45 planned used 0.449
+[ 18.8 min] best target 0.35 planned used 0.35
+[ 18.8 min] best target 0.78 planned used 0.786
+[ 26.5 min] RESULT {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'score': 'bayes', 'cascade': 0.1, 'tag': 'adaptive', 'kl': 0.0422, 'top1': 0.9337, 'arc': 0.9533, 'mmlu': 0.814, 'gsm8k': 1.0, 'used': 0.6463, 'cost': 0.8345}
+[ 33.8 min] RESULT {'layout': 'n1', 'router': 'sketch', 'active': 0.45, 'score': 'bayes', 'cascade': 0.1, 'tag': 'adaptive', 'kl': 0.1198, 'top1': 0.884, 'arc': 0.9367, 'mmlu': 0.7807, 'gsm8k': 0.975, 'used': 0.4979, 'cost': 0.6938}
+[ 41.2 min] RESULT {'layout': 'n1', 'router': 'sketch', 'active': 0.35, 'score': 'bayes', 'cascade': 0.1, 'tag': 'adaptive', 'kl': 0.2135, 'top1': 0.8392, 'arc': 0.8967, 'mmlu': 0.7509, 'gsm8k': 0.975, 'used': 0.4006, 'cost': 0.6014}
