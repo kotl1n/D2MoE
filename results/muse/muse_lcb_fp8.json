@@ -1,0 +1,814 @@
+{
+  "configs": {
+    "dense-fp8": {
+      "pass_at_1": 0.5666666666666667,
+      "hits": 34,
+      "n": 60,
+      "avg_gen_tokens": 1274.85,
+      "elapsed_s": 400.3985683917999,
+      "effort": "medium",
+      "max_new_tokens": 2048,
+      "by_diff": {
+        "easy": {
+          "acc": 1.0,
+          "hits": 20,
+          "n": 20
+        },
+        "medium": {
+          "acc": 0.55,
+          "hits": 11,
+          "n": 20
+        },
+        "hard": {
+          "acc": 0.15,
+          "hits": 3,
+          "n": 20
+        }
+      },
+      "reasons": {
+        "ok": 34,
+        "re": 19,
+        "FAIL": 2,
+        "File \"/tmp/tmpiudim54l.py\", line 11\n    ```python\n    ^\nSyntaxError": 1,
+        "File \"/tmp/tmpapuf0zgr.py\", line 35\n    But is that correct? Let's test example 2": 1,
+        "File \"/tmp/tmprz810w00.py\", line 11\n    ```python\n    ^\nSyntaxError": 1,
+        "File \"/tmp/tmp2kh49q1d.py\", line 33\n    So greedy by first char only not enough? We need DP for suffix optimal cost, t": 1,
+        "wa": 1
+      },
+      "details": [
+        {
+          "id": "abc391_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc392_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3708",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3736",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc396_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3811",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc389_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3788",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc399_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc392_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3753",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc398_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc393_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3773",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3747",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3705",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc393_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc394_c",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpl802_g6m.py\", line 1\n  "
+        },
+        {
+          "id": "abc394_d",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3750",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp4c6so1nc.py\", line 1\n  "
+        },
+        {
+          "id": "abc387_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc396_d",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc397_b",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3677",
+          "diff": "medium",
+          "ok": false,
+          "reason": "FAIL:10!=8"
+        },
+        {
+          "id": "3759",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3754",
+          "diff": "medium",
+          "ok": false,
+          "reason": "File \"/tmp/tmpiudim54l.py\", line 11\n    "
+        },
+        {
+          "id": "3794",
+          "diff": "medium",
+          "ok": false,
+          "reason": "File \"/tmp/tmpapuf0zgr.py\", line 35\n    "
+        },
+        {
+          "id": "3763",
+          "diff": "medium",
+          "ok": false,
+          "reason": "FAIL:1.1666666666666667!=1.16667"
+        },
+        {
+          "id": "3714",
+          "diff": "medium",
+          "ok": false,
+          "reason": "File \"/tmp/tmprz810w00.py\", line 11\n    "
+        },
+        {
+          "id": "abc399_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc398_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp1x9bveu2.py\", line 19\n "
+        },
+        {
+          "id": "3809",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc195_a",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc391_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpkkzesjeg.py\", line 3\n  "
+        },
+        {
+          "id": "3785",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpcj441bpe.py\", line 15\n "
+        },
+        {
+          "id": "abc400_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpy1k5ac3l.py\", line 16\n "
+        },
+        {
+          "id": "abc393_f",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc196_d",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpw1_sl8dp.py\", line 5\n  "
+        },
+        {
+          "id": "abc392_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmph8qpxpfu.py\", line 5\n  "
+        },
+        {
+          "id": "arc190_d",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp125n206i.py\", line 23\n "
+        },
+        {
+          "id": "3701",
+          "diff": "hard",
+          "ok": false,
+          "reason": "File \"/tmp/tmp2kh49q1d.py\", line 33\n    "
+        },
+        {
+          "id": "arc191_c",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp7yt7mol8.py\", line 1\n  "
+        },
+        {
+          "id": "abc397_d",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc394_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpaf5cm0v9.py\", line 3\n  "
+        },
+        {
+          "id": "abc397_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp7fl6c5yb.py\", line 29\n "
+        },
+        {
+          "id": "arc192_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpgmnxmaf1.py\", line 3\n  "
+        },
+        {
+          "id": "abc396_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "wa"
+        },
+        {
+          "id": "abc388_f",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpz6jxruqp.py\", line 15\n "
+        },
+        {
+          "id": "abc391_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpciytlf3p.py\", line 32\n "
+        },
+        {
+          "id": "abc391_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp8_jt12k8.py\", line 1\n  "
+        },
+        {
+          "id": "arc193_a",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpmkwtkpb_.py\", line 3\n  "
+        },
+        {
+          "id": "abc389_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpqc25_ajd.py\", line 9\n  "
+        },
+        {
+          "id": "abc395_e",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc195_b",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp0acshn9d.py\", line 42\n "
+        }
+      ],
+      "used": 1.0,
+      "kl_vs_bf16": 0.004948406247422099,
+      "top1_vs_bf16": 0.9752604166666666
+    },
+    "upfirst-50-fp8": {
+      "pass_at_1": 0.6333333333333333,
+      "hits": 38,
+      "n": 60,
+      "avg_gen_tokens": 1270.1166666666666,
+      "elapsed_s": 1178.769287109375,
+      "effort": "medium",
+      "max_new_tokens": 2048,
+      "by_diff": {
+        "easy": {
+          "acc": 1.0,
+          "hits": 20,
+          "n": 20
+        },
+        "medium": {
+          "acc": 0.7,
+          "hits": 14,
+          "n": 20
+        },
+        "hard": {
+          "acc": 0.2,
+          "hits": 4,
+          "n": 20
+        }
+      },
+      "reasons": {
+        "ok": 38,
+        "wa": 1,
+        "re": 18,
+        "FAIL": 1,
+        "File \"/tmp/tmp0q9kdf4a.py\", line 39\n    But loop in Python 1e5 * 70 = 7e6 iterations of inner loop with Python for": 1,
+        "File \"/tmp/tmpycd2r6or.py\", line 35\n    That's O(n*26) ! Great.\n        ^\nSyntaxError": 1
+      },
+      "details": [
+        {
+          "id": "abc391_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc392_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3708",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3736",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc396_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3811",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc389_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3788",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc399_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc392_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3753",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc398_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc393_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_a",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3773",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3747",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3705",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc393_b",
+          "diff": "easy",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc394_c",
+          "diff": "medium",
+          "ok": false,
+          "reason": "wa"
+        },
+        {
+          "id": "abc394_d",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3750",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpmzo8an4b.py\", line 1\n  "
+        },
+        {
+          "id": "abc387_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc396_d",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc397_b",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3677",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3759",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3754",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3794",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "3763",
+          "diff": "medium",
+          "ok": false,
+          "reason": "FAIL:1.1666666666666667!=1.16667"
+        },
+        {
+          "id": "3714",
+          "diff": "medium",
+          "ok": false,
+          "reason": "File \"/tmp/tmp0q9kdf4a.py\", line 39\n    "
+        },
+        {
+          "id": "abc399_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc398_c",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc400_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpz_6osnzt.py\", line 7\n  "
+        },
+        {
+          "id": "3809",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc195_a",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc391_d",
+          "diff": "medium",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp0f0iim1c.py\", line 3\n  "
+        },
+        {
+          "id": "3785",
+          "diff": "medium",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc388_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpxbu6q66j.py\", line 33\n "
+        },
+        {
+          "id": "abc400_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpltkr_mfa.py\", line 18\n "
+        },
+        {
+          "id": "abc393_f",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc196_d",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp8e1que7_.py\", line 5\n  "
+        },
+        {
+          "id": "abc392_g",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc190_d",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp1x1spfpj.py\", line 21\n "
+        },
+        {
+          "id": "3701",
+          "diff": "hard",
+          "ok": false,
+          "reason": "File \"/tmp/tmpycd2r6or.py\", line 35\n    "
+        },
+        {
+          "id": "arc191_c",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpm7ad0yhl.py\", line 27\n "
+        },
+        {
+          "id": "abc397_d",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "abc394_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp112d65fr.py\", line 3\n  "
+        },
+        {
+          "id": "abc397_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpblptx8kv.py\", line 11\n "
+        },
+        {
+          "id": "arc192_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpofwpgo8_.py\", line 3\n  "
+        },
+        {
+          "id": "abc396_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmptrnb903m.py\", line 1\n  "
+        },
+        {
+          "id": "abc388_f",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpww985tqm.py\", line 21\n "
+        },
+        {
+          "id": "abc391_g",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp6oz6l062.py\", line 1\n  "
+        },
+        {
+          "id": "abc391_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp89p3tajj.py\", line 1\n  "
+        },
+        {
+          "id": "arc193_a",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpkkpfp4_b.py\", line 3\n  "
+        },
+        {
+          "id": "abc389_e",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmp28qgg8d6.py\", line 9\n  "
+        },
+        {
+          "id": "abc395_e",
+          "diff": "hard",
+          "ok": true,
+          "reason": "ok"
+        },
+        {
+          "id": "arc195_b",
+          "diff": "hard",
+          "ok": false,
+          "reason": "re:File \"/tmp/tmpfi4uewwa.py\", line 19\n "
+        }
+      ],
+      "used": 0.5155532420667424,
+      "kl_vs_bf16": 0.01056402533625563,
+      "top1_vs_bf16": 0.96630859375,
+      "traffic_vs_dense_fp8": 0.8007393912055997
+    }
+  },
+  "meta": {
+    "dataset": "livecodebench/code_generation_lite test6.jsonl",
+    "precision": "FP8 E4M3FN per-channel",
+    "n": 60,
+    "seed": 42,
+    "dense_fp8_kl_vs_bf16": 0.004948406247422099,
+    "dense_fp8_top1_vs_bf16": 0.9752604166666666,
+    "quantized_layers": 416
+  }
+}

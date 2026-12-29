@@ -419,6 +419,21 @@ def quantize_columns(W, bits):
     return (W / step).round() * step
 
 
+def quantize_columns_int8(W, bits):
+    """Compact low-bit copy of a down projection (H x N): (q: int8 [H, N], scale: float32 [N]).
+    `q.float() * scale` equals `quantize_columns(W, bits)` while using 4x less memory."""
+    if bits == 1:
+        return W.sign().to(torch.int8), W.abs().mean(0).float()
+    if bits == 2:                                       # exact integers in {-3, -1, 1, 3}
+        step = 0.9957 * W.std(0).clamp_min(1e-12)
+        q = (2 * (W / step).floor().clamp(-2, 1) + 1).to(torch.int8)
+        return q, (0.5 * step).float()
+    top = 2 ** (bits - 1) - 1
+    step = W.abs().amax(0).clamp_min(1e-12) / top
+    q = (W / step).round().clamp(-top, top).to(torch.int8)
+    return q, step.float()
+
+
 class BlockPatch:
     """Context manager replacing FFN forwards with the block-sparse computation.
 
@@ -460,6 +475,7 @@ class BlockPatch:
 
     def _make(self, i, mlp):
         dev = mlp.down_proj.weight.device
+        w_dtype = mlp.down_proj.weight.dtype
         lay, r = self.layout[i], self.routers[i]
         perm = lay["perm"].to(dev)
         nb, bs, nc = lay["n_blocks"], lay["block"], lay["n_core"]
@@ -475,7 +491,8 @@ class BlockPatch:
             if "cent" in r:                                       # local routers
                 gate = {k: r[k].to(dev) for k in ("lead", "cent")}
                 keep = min(self.rank, r["P"].shape[1])
-                gate["P"], gate["Q"] = r["P"][:, -keep:].to(dev), r["Q"][:, :N, -keep:].to(dev)
+                gate["P"] = r["P"][:, -keep:].to(device=dev, dtype=w_dtype)
+                gate["Q"] = r["Q"][:, :N, -keep:].to(dev)
                 gate["lm"], gate["b"] = r["lm"][:, -keep:].to(dev), r["b"][:, :N].to(dev)
                 gate["v"] = r["v"][:, :N].to(dev)
                 if keep < r["P"].shape[1]:
@@ -488,7 +505,8 @@ class BlockPatch:
         if self.router == "mixture":
             mix = {k: r[k].to(dev) for k in ("lead", "cent", "b", "v", "c")}
             keep = min(self.rank, r["P"].shape[1])                # truncated to the most important directions
-            mix["P"], mix["Q"] = r["P"][:, -keep:].to(dev), r["Q"][:, :, -keep:].to(dev)     # Q stays in fp16
+            mix["P"] = r["P"][:, -keep:].to(device=dev, dtype=w_dtype)
+            mix["Q"] = r["Q"][:, :, -keep:].to(dev)               # Q stays in fp16
             mix["lm"] = r["lm"][:, -keep:].to(dev)
             if keep < r["P"].shape[1]:                            # what was cut off becomes residual variance
                 cut = r["Q"][:, :, :-keep].to(dev).float()
@@ -511,11 +529,11 @@ class BlockPatch:
             W_c = self.fits[i]["comp"][self.name].to(dev).float()          # blocks x rank x out
             Pc = r["P"][-self.comp_rank:].to(dev)
         if self.comp == "tail":
-            U = self.bases[i][:, -self.tail:].to(dev)
-            DtU = mlp.down_proj.weight.float().T @ U                        # N x tail
-        DQ = None
+            U = self.bases[i][:, -self.tail:].to(device=dev, dtype=w_dtype)
+            DtU = (mlp.down_proj.weight.float().T @ U.float()).to(w_dtype)  # N x tail
+        DQ_q = DQ_scale = None
         if self.comp.startswith("int"):                  # skipped (or all) neurons through a low-bit copy of down
-            DQ = quantize_columns(mlp.down_proj.weight.data.float(), int(self.comp[3]))
+            DQ_q, DQ_scale = quantize_columns_int8(mlp.down_proj.weight.data.float(), int(self.comp[3]))
 
         def fwd(x):
             shape = x.shape
@@ -538,7 +556,7 @@ class BlockPatch:
                     g = torch.empty(T, N, device=dev)
                     for j in lab.unique().tolist():
                         t = lab == j
-                        g[t] = (xf[t] @ gate["P"][j].T - gate["lm"][j]) @ gate["Q"][j].float().T + gate["b"][j]
+                        g[t] = (xf[t] @ gate["P"][j].float().T - gate["lm"][j]) @ gate["Q"][j].float().T + gate["b"][j]
                     tvg = gate["v"][lab]
                 else:
                     g = (xf @ gate["P"].T) @ gate["Q"].T
@@ -560,7 +578,7 @@ class BlockPatch:
                     y = torch.empty(T, 2 * N, device=dev)
                     for j in lab.unique().tolist():
                         t = lab == j
-                        y[t] = (xf[t] @ mix["P"][j].T - mix["lm"][j]) @ mix["Q"][j].float().T + mix["b"][j]
+                        y[t] = (xf[t] @ mix["P"][j].float().T - mix["lm"][j]) @ mix["Q"][j].float().T + mix["b"][j]
                     tvg, tvu, tcg = mix["v"][lab, :N], mix["v"][lab, N:], mix["c"][lab]
                 g, u = y[:, :N], y[:, N:]
                 if self.score_kind == "bayes":
@@ -620,15 +638,20 @@ class BlockPatch:
             keep = keep_perm[:, inv]
             self.used.append(keep_perm.float().mean().item())
             out = mlp.down_proj(torch.where(keep, a, m.to(a.dtype)))
-            if DQ is not None:
-                if self.comp.endswith("all"):             # down of every neuron from the low-bit copy
-                    full = torch.where(keep, a.float(), ahat) - m
-                    out = mlp.down_proj(m.to(a.dtype).expand_as(a)) + (full @ DQ.T).to(out.dtype)
+            if DQ_q is not None:
+                vec = (torch.where(keep, a.float(), ahat) - m) if self.comp.endswith("all") else torch.where(keep, 0.0, ahat - m)
+                if out.dtype in (torch.bfloat16, torch.float16):
+                    # {-3,-1,1,3} (2-bit), {-1,0,1} (1-bit) and {-7..7} (4-bit) are exact in BF16/FP16
+                    fill_out = (vec * DQ_scale).to(out.dtype) @ DQ_q.to(out.dtype).T
                 else:
-                    out = out + (torch.where(keep, 0.0, ahat - m) @ DQ.T).to(out.dtype)
+                    fill_out = ((vec * DQ_scale) @ DQ_q.float().T).to(out.dtype)
+                if self.comp.endswith("all"):             # down of every neuron from the low-bit copy
+                    out = mlp.down_proj(m.to(a.dtype).expand_as(a)) + fill_out
+                else:
+                    out = out + fill_out
             elif self.comp == "tail":
                 rest = torch.where(keep, 0.0, ahat - m)
-                out = out + ((rest @ DtU) @ U.T).to(out.dtype)
+                out = out + ((rest.to(DtU.dtype) @ DtU) @ U.T).to(out.dtype)
             elif self.comp == "linear":
                 zc = x2.float() @ Pc.T
                 c = torch.einsum("tr,brk->tbk", zc, W_c)

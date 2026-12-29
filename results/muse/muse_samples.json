@@ -1,0 +1,6 @@
+{
+  "prompt": "Explain briefly in 2-3 sentences how Mixture-of-Experts speeds up LLM inference.",
+  "active": 0.5,
+  "dense": "to=selfExplain briefly in 2-3 sentences how Mixture-of-Experts speeds up LLM inference.\n\nWe need 2-3 sentences. Probably explain: MoE replaces dense FFN with multiple experts, router selects top-k per token, only those activated, so compute per token reduced despite larger total parameters, sparsity. Also parallel? Speed up inference.\n\nMake 2-3 sentences. Ensure brief.\n\nProbably 2 sentences.\n\nSentence1: In MoE layer, instead of one large feed-forward network applied to every token, a router picks only top-k of many expert networks.\n\nSentence",
+  "sparse_upfirst_50": "to=selfExplain briefly in 2-3 sentences how Mixture-of-Experts speeds up LLM inference.\n\nWe need 2-3 sentences. Probably explain: MoE replaces dense FFN with multiple experts, router selects top-k per token, only those activated, so compute per token reduced despite larger total parameters, sparsity.\n\nNeed brief. 2-3 sentences.\n\nProbably: Mixture-of-Experts speeds up LLM inference by replacing dense feed-forward layers with many specialized expert networks and using a router to activate only a small subset (e.g., top-1 or top-2) for"
+}

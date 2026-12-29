@@ -53,7 +53,14 @@ else:
     lm._lm_head = head
     apply_lora(lm)
     del lm._lm_head
-    model.to("cuda").eval().requires_grad_(False)
+    lm.to("cuda")
+    head.to("cuda")
+    # Drop unused vision submodules in text-only runs so model.device is cuda:0 (needed by .generate())
+    for _name in ("visual", "vision_tower", "vision_model", "vision_adapter", "vision_projection",
+                  "multi_modal_projector", "mm_projector", "perception_emb_norm"):
+        if getattr(model.model, _name, None) is not None:
+            setattr(model.model, _name, None)
+    model.eval().requires_grad_(False)
     tok = AutoTokenizer.from_pretrained(f"{ROOT}/base")
     data = build_data(tok)
     calib, test = data["calib"], data["test"]
@@ -77,7 +84,8 @@ L = len(mlps)
 N, H = mlps[0].gate_proj.weight.shape
 DEV = mlps[0].down_proj.weight.device
 CORE = 0.13
-say(f"model ready: {L} layers, hidden {H}, FFN {N}")
+say(f"model ready: {L} layers, hidden {H}, FFN {N}, VRAM alloc {torch.cuda.memory_allocated() / 1e9:.2f} GB"
+    if torch.cuda.is_available() else f"model ready: {L} layers, hidden {H}, FFN {N}")
 
 
 def record(res):
@@ -86,24 +94,87 @@ def record(res):
     say({k: (round(v, 4) if isinstance(v, float) else v) for k, v in res.items()})
 
 
-# ---------------------------------------------------------------- calibration
-stats = B.collect_stats(lambda row: base(input_ids=row[None].to(DEV), use_cache=False), mlps, calib,
-                        inputs=SETTINGS["inputs"])
-say("statistics collected")
-routers, mixtures, bases, layouts = [], [], [], []
-for i, (m, s) in enumerate(zip(mlps, stats)):
-    r = B.fit_sketch_router(m, s, min(SETTINGS["rank"], H))
-    mixtures.append(B.fit_mixture_router(m, s["x"], r, k=SETTINGS["clusters"], rank=min(SETTINGS["local_rank"], H),
-                                         inner=min(SETTINGS["inner"], H)))
-    routers.append(r)
-    bases.append(B.output_basis(s, DEV, SETTINGS["tail"]))
-    layouts.append(B.make_layout(s, 1, CORE, "cpu"))
-    stats[i] = None
-    if i % 13 == 0:
-        say("routers fitted for layer", i)
-del stats
-gc.collect()
-torch.cuda.is_available() and torch.cuda.empty_cache()
+def load_existing():
+    rows = []
+    if os.path.exists(OUT):
+        for line in open(OUT):
+            line = line.strip()
+            if line:
+                try:
+                    rows.append(json.loads(line))
+                except Exception:
+                    pass
+    return rows
+
+
+def cfg_key(c):
+    return (c.get("tag"), c.get("router"), c.get("active"), c.get("rank"), c.get("cascade"),
+            c.get("fill"), c.get("beta"), bool(c.get("local", False)), c.get("weights"))
+
+
+def export_upfirst_artifact(routers, bases, layouts, up_rank, budgets=None, path=None):
+    """Save a compact standalone artifact compatible with `python -m d2moe.run`."""
+    path = path or os.path.join(ROOT, "muse-glimmer-1.5-30b-upfirst.d2moe.pt")
+    r_trunc = []
+    for r in routers:
+        keep = min(up_rank, r["P"].shape[0])
+        r_trunc.append(dict(
+            P=r["P"][-keep:].clone().cpu(),
+            Q=r["Q"][:, -keep:].clone().cpu(),
+            tv=r["tv"].clone().cpu(),
+            tc=r["tc"].clone().cpu(),
+            m=r["m"].clone().cpu(),
+            dn=r["dn"].clone().cpu(),
+        ))
+    b_trunc = [b[:, -min(256, b.shape[1]):].clone().cpu() for b in bases]
+    bmap = {}
+    if budgets:
+        for k, v in budgets.items():
+            bmap[f"{float(k):g}"] = v
+    art = dict(routers=r_trunc, bases=b_trunc, layouts=layouts, rank=up_rank, tail=b_trunc[0].shape[1], budgets=bmap)
+    tmp = path + ".tmp"
+    torch.save(art, tmp)
+    os.replace(tmp, path)
+    say(f"exported standalone artifact: {path} ({os.path.getsize(path) / 1e9:.2f} GB)")
+
+
+# ---------------------------------------------------------------- calibration (cached)
+cache_paths = {
+    "routers": os.path.join(ROOT, "routers_all.pt"),
+    "mixtures": os.path.join(ROOT, "mixtures_all.pt"),
+    "bases": os.path.join(ROOT, "bases_all.pt"),
+    "layouts": os.path.join(ROOT, "layouts_all.pt"),
+}
+if all(os.path.exists(p) for p in cache_paths.values()):
+    say("loading cached calibration artifacts from", ROOT)
+    routers = torch.load(cache_paths["routers"], map_location="cpu", weights_only=False)
+    mixtures = torch.load(cache_paths["mixtures"], map_location="cpu", weights_only=False)
+    bases = torch.load(cache_paths["bases"], map_location="cpu", weights_only=False)
+    layouts = torch.load(cache_paths["layouts"], map_location="cpu", weights_only=False)
+else:
+    stats = B.collect_stats(lambda row: base(input_ids=row[None].to(DEV), use_cache=False), mlps, calib,
+                            inputs=SETTINGS["inputs"])
+    say("statistics collected")
+    routers, mixtures, bases, layouts = [], [], [], []
+    for i, (m, s) in enumerate(zip(mlps, stats)):
+        r = B.fit_sketch_router(m, s, min(SETTINGS["rank"], H))
+        mixtures.append(B.fit_mixture_router(m, s["x"], r, k=SETTINGS["clusters"], rank=min(SETTINGS["local_rank"], H),
+                                             inner=min(SETTINGS["inner"], H)))
+        routers.append(r)
+        bases.append(B.output_basis(s, DEV, SETTINGS["tail"]))
+        layouts.append(B.make_layout(s, 1, CORE, "cpu"))
+        stats[i] = None
+        if i % 13 == 0:
+            say("routers fitted for layer", i)
+    del stats
+    gc.collect()
+    torch.cuda.is_available() and torch.cuda.empty_cache()
+    if not DRY:
+        for k, obj in (("routers", routers), ("mixtures", mixtures), ("bases", bases), ("layouts", layouts)):
+            tmp = cache_paths[k] + ".tmp"
+            torch.save(obj, tmp)
+            os.replace(tmp, cache_paths[k])
+        say("saved calibration cache to", ROOT)
 say("calibration done")
 n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
 
@@ -124,12 +195,17 @@ def patch(cfg, eps=None, only=None):
                         cascade=cfg["cascade"], beta=beta, only=only)
 
 
-def run_kl(cfg, **extra):
+def run_kl(cfg, down_bits=16, **extra):
     p = patch(cfg)
     with p:
         k, top1 = divergence()
-        res = dict(cfg, kl=k, top1=top1, used=sum(p.used) / len(p.used), **extra)
-        res["cost"] = p.cost(H, N, res["used"])
+        used = sum(p.used) / len(p.used)
+        res = dict(cfg, kl=k, top1=top1, used=used, **extra)
+        res["cost"] = p.cost(H, N, used)
+        if cfg["router"] == "upfirst":
+            res["traffic"] = p.traffic(used, down_bits=down_bits)
+    if torch.cuda.is_available():
+        res["peak_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
     record(res)
     gc.collect()
     torch.cuda.is_available() and torch.cuda.empty_cache()
@@ -146,8 +222,15 @@ def C(active, router, rank, cascade, **extra):
 # up-first (exact up everywhere, gate from a sketch, skipped neurons through a 2-bit down) first: by far the
 # best on small models
 UP = LR // 8
+if not DRY:
+    export_upfirst_artifact(routers, bases, layouts, up_rank=UP)
+
+existing = load_existing()
+done_map = {cfg_key(r): r for r in existing}
+
 grid = [C(0.5, "upfirst", UP, 0.25), C(0.35, "upfirst", UP, 0.25), C(0.65, "upfirst", UP, 0.25),
         C(0.5, "upfirst", UP, 0.1), C(0.35, "upfirst", UP, 0.5), C(0.25, "upfirst", UP, 0.5),
+        C(0.5, "upfirst", UP, 0.25, local=True), C(0.35, "upfirst", UP, 0.25, local=True),
         C(0.5, "upfirst", UP, 0.25, fill="tail", beta=1.0), C(0.5, "upfirst", UP, 0.25, fill="int4"),
         C(0.5, "upfirst", LR // 2, 0.25), C(0.5, "upfirst", LR // 32, 0.25), C(0.5, "upfirst", UP, 0.25, beta=0.3),
         C(0.6, "mixture", LR // 2, 0.1), C(0.6, "sketch", R, 0.1), C(0.6, "sketch", R // 4, 0.25),
@@ -155,13 +238,22 @@ grid = [C(0.5, "upfirst", UP, 0.25), C(0.35, "upfirst", UP, 0.25), C(0.65, "upfi
         C(0.45, "sketch", R, 0.1), C(0.45, "mixture", LR // 2, 0.1), C(0.45, "mixture", LR, 0.1),
         C(0.6, "mixture", LR // 2, 0.1, beta=0.25), C(0.6, "sketch", R, 0.1, beta=0.25),
         C(0.6, "sketch", R // 8, 1.0), C(0.6, "mixture", LR // 4, 1.0), C(0.45, "mixture", LR // 4, 1.0)]
-results = [run_kl(c) for c in grid]
+results = []
+for c in grid:
+    k = cfg_key(c)
+    if k in done_map:
+        say("skip cached grid:", c)
+        results.append(done_map[k])
+    else:
+        r = run_kl(c)
+        done_map[k] = r
+        results.append(r)
 say("GRID_DONE")
 
 
 def allocate(cfg, targets=(0.65, 0.5, 0.35)):
     """Per-layer budgets: greedy on per-layer KL sensitivity (eps = share of expected energy left out)."""
-    grid_eps = [0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004]
+    grid_eps = [0.8, 0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004]
     sens = []
     for i in range(L):
         row = []
@@ -184,21 +276,30 @@ def allocate(cfg, targets=(0.65, 0.5, 0.35)):
                 lo = lam
             else:
                 hi = lam
-        out[target] = [c[2] for c in chosen]
+        out[str(target)] = [c[2] for c in chosen]
         say("target", target, "planned share", round(sum(c[0] for c in chosen) / L, 3))
     return out
 
 
-def full(cfg, eps, tag):
+def full(cfg, eps, tag, down_bits=16):
+    k = cfg_key(dict(cfg, tag=tag))
+    if k in done_map:
+        say("skip cached full:", tag, cfg)
+        return
     p = patch(cfg, eps=eps)
     with p:
-        k, top1 = divergence()
-        res = dict(cfg, tag=tag, kl=k, top1=top1)
+        kv, top1 = divergence()
+        res = dict(cfg, tag=tag, kl=kv, top1=top1)
         if bench:
-            res["arc"], res["mmlu"], res["gsm8k"] = bench.run_arc(), bench.run_mmlu(), bench.run_gsm()
+            res["arc"], res["mmlu"], res["gsm8k"] = bench.run_arc(), bench.run_mmlu(), bench.run_gsm(batch=10)
         res["used"] = sum(p.used) / len(p.used)
         res["cost"] = p.cost(H, N, res["used"])
+        if cfg["router"] == "upfirst":
+            res["traffic"] = p.traffic(res["used"], down_bits=down_bits)
+    if torch.cuda.is_available():
+        res["peak_gb"] = round(torch.cuda.max_memory_allocated() / 1e9, 2)
     record(res)
+    done_map[k] = res
     gc.collect()
     torch.cuda.is_available() and torch.cuda.empty_cache()
 
@@ -209,15 +310,25 @@ def best(pred):
     return {k: top[k] for k in ("router", "active", "rank", "cascade", "beta") if k in top}
 
 
-if bench:
-    record(dict(tag="dense", arc=bench.run_arc(), mmlu=bench.run_mmlu(), gsm8k=bench.run_gsm()))
+if bench and not any(r.get("tag") == "dense" for r in existing):
+    record(dict(tag="dense", arc=bench.run_arc(), mmlu=bench.run_mmlu(), gsm8k=bench.run_gsm(batch=10)))
 upfirst = dict(router="upfirst", active=0.5, rank=UP, cascade=0.25)
-for tag, cfg in (("upfirst", upfirst), ("local", best(lambda r: r["router"] == "mixture")),
-                 ("global", best(lambda r: r["router"] == "sketch"))):
-    alloc = allocate(cfg)
-    json.dump(alloc, open(os.path.join(ROOT, f"alloc_{tag}.json"), "w"))
+for tag, cfg, targets in (
+    ("upfirst", upfirst, (0.65, 0.5, 0.35, 0.25)),
+    ("local", best(lambda r: r["router"] == "mixture"), (0.65, 0.5, 0.35)),
+    ("global", best(lambda r: r["router"] == "sketch"), (0.65, 0.5, 0.35)),
+):
+    alloc_path = os.path.join(ROOT, f"alloc_{tag}.json")
+    if os.path.exists(alloc_path):
+        alloc = json.load(open(alloc_path))
+        say("loaded cached alloc:", alloc_path)
+    else:
+        alloc = allocate(cfg, targets=targets)
+        json.dump(alloc, open(alloc_path, "w"))
+    if tag == "upfirst" and not DRY:
+        export_upfirst_artifact(routers, bases, layouts, up_rank=UP, budgets=alloc)
     for target, eps in alloc.items():
-        full(dict(cfg, active=target), eps, f"adaptive-{tag}")
+        full(dict(cfg, active=float(target)), eps, f"adaptive-{tag}", down_bits=16)
 say("FP16_DONE")
 
 # every FFN weight in int8 (rows of gate and up, columns of down): the honest baseline for byte counts
@@ -230,9 +341,11 @@ with torch.no_grad():
     for m in mlps:
         for w, dim in ((m.gate_proj.weight, 1), (m.up_proj.weight, 1), (m.down_proj.weight, 0)):
             w.copy_(int8_(w.float(), dim).to(w.dtype))
-k, top1 = divergence()
-record(dict(router="-", active=1.0, weights="int8", kl=k, top1=top1))
+int8_base_cfg = dict(router="-", active=1.0, weights="int8")
+if cfg_key(int8_base_cfg) not in done_map:
+    k, top1 = divergence()
+    record(dict(int8_base_cfg, kl=k, top1=top1))
 alloc = json.load(open(os.path.join(ROOT, "alloc_upfirst.json")))
 for target, eps in alloc.items():
-    full(dict(upfirst, active=float(target)), eps, "upfirst-int8")
+    full(dict(upfirst, active=float(target)), eps, "upfirst-int8", down_bits=8)
 say("ALL_DONE")

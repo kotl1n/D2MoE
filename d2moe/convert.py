@@ -147,11 +147,121 @@ def allocate(model, art, rows, targets, grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015,
     return art
 
 
-def load_model(path, device=None, dtype=None):
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+def _apply_gguf_lora(model, lora_path):
+    """Apply a GGUF LoRA adapter (F32/F16/BF16) in-place to the language model weights."""
+    import struct
+    import numpy as np
+
+    lora_map = {
+        "attn_q": "self_attn.q_proj", "attn_k": "self_attn.k_proj", "attn_v": "self_attn.v_proj",
+        "attn_output": "self_attn.o_proj", "attn_gate": "self_attn.gate_proj",
+        "ffn_up": "mlp.up_proj", "ffn_gate": "mlp.gate_proj", "ffn_down": "mlp.down_proj",
+    }
+    fmts = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
+    with open(lora_path, "rb") as f:
+        u = lambda fmt: struct.unpack("<" + fmt, f.read(struct.calcsize(fmt)))[0]
+        s = lambda: f.read(u("Q")).decode()
+
+        def val(t):
+            if t == 8:
+                return s()
+            if t == 9:
+                et, n = u("I"), u("Q")
+                return [val(et) for _ in range(n)]
+            return u(fmts[t])
+
+        assert f.read(4) == b"GGUF"
+        u("I")
+        nt, nk = u("Q"), u("Q")
+        meta = {s(): val(u("I")) for _ in range(nk)}
+        infos = []
+        for _ in range(nt):
+            name = s()
+            nd = u("I")
+            shape = [u("Q") for _ in range(nd)]
+            infos.append((name, shape, u("I"), u("Q")))
+        align = meta.get("general.alignment", 32)
+        base_off = (f.tell() + align - 1) // align * align
+        tensors = {}
+        for name, shape, typ, off in infos:
+            f.seek(base_off + off)
+            dt = {0: torch.float32, 1: torch.float16, 30: torch.bfloat16}[typ]
+            n = int(np.prod(shape))
+            buf = bytearray(f.read(n * (4 if typ == 0 else 2)))
+            tensors[name] = torch.frombuffer(buf, dtype=dt).reshape(shape[::-1])
+
+    tm = decoder(model)
+    head = getattr(model, "lm_head", None)
+    alpha = meta.get("adapter.lora.alpha")
+    done, skipped = 0, []
+    for name in [k for k in tensors if k.endswith(".lora_a")]:
+        A, B_t = tensors[name].float(), tensors[name.replace(".lora_a", ".lora_b")].float()
+        key = name[: -len(".weight.lora_a")]
+        if key.startswith("blk."):
+            _, n, mod = key.split(".")
+            if mod not in lora_map:
+                skipped.append(name)
+                continue
+            W = tm.get_submodule(f"layers.{n}.{lora_map[mod]}").weight
+        elif key == "token_embd":
+            W = tm.embed_tokens.weight
+        elif key == "output" and head is not None:
+            W = head.weight
+        else:
+            skipped.append(name)
+            continue
+        A, B_t = A.to(W.device), B_t.to(W.device)
+        scale = (alpha / A.shape[0]) if alpha else 1.0
+        delta = scale * (A @ B_t.T) if key == "token_embd" else scale * (B_t @ A)
+        assert delta.shape == W.shape, (name, delta.shape, W.shape)
+        W.data += delta.to(W.dtype)
+        done += 1
+    if skipped:
+        raise ValueError(f"Unmapped LoRA tensors: {skipped}")
+    print(f"LoRA applied to {done} tensors (alpha={alpha})")
+
+
+def _offload_vision(model):
+    """Drop vision/multimodal submodules for text-only conversion/inference so `model.device` stays on CUDA."""
+    inner = getattr(model, "model", None)
+    if inner is None:
+        return
+    for name in ("visual", "vision_tower", "vision_model", "vision_adapter", "vision_projection",
+                 "multi_modal_projector", "mm_projector", "perception_emb_norm"):
+        if getattr(inner, name, None) is not None:
+            setattr(inner, name, None)
+
+
+def quantize_ffn_int8(model):
+    """Quantize all FFN weights in-place (per-row gate/up, per-column down) to simulated symmetric int8."""
+    def int8_(W, dim):
+        scale = W.abs().amax(dim, keepdim=True).clamp_min(1e-12) / 127
+        return (W / scale).round() * scale
+
+    with torch.no_grad():
+        for m in mlps_of(model):
+            for w, dim in ((m.gate_proj.weight, 1), (m.up_proj.weight, 1), (m.down_proj.weight, 0)):
+                w.copy_(int8_(w.float(), dim).to(w.dtype))
+
+
+def load_model(path, device=None, dtype=None, lora=None):
+    from transformers import AutoModelForCausalLM, AutoModelForImageTextToText, AutoTokenizer
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     dtype = dtype or (torch.bfloat16 if device != "cpu" else torch.float32)
-    model = AutoModelForCausalLM.from_pretrained(path, dtype=dtype).to(device).eval().requires_grad_(False)
+    try:
+        model = AutoModelForCausalLM.from_pretrained(path, dtype=dtype, device_map="cpu", attn_implementation="sdpa")
+    except ValueError:
+        model = AutoModelForImageTextToText.from_pretrained(path, dtype=dtype, device_map="cpu", attn_implementation="sdpa")
+    if lora:
+        _apply_gguf_lora(model, lora)
+    if device != "cpu" and hasattr(model, "model") and hasattr(model.model, "language_model"):
+        model.model.language_model.to(device)
+        if hasattr(model, "lm_head"):
+            model.lm_head.to(device)
+        _offload_vision(model)
+    else:
+        model.to(device)
+    model.eval().requires_grad_(False)
     return model, AutoTokenizer.from_pretrained(path)
 
 

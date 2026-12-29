@@ -7,13 +7,15 @@ import argparse
 
 import torch
 
-from .convert import kl, load_model, log_probs, patch, token_chunks
+from .convert import kl, load_model, log_probs, patch, quantize_ffn_int8, token_chunks
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("model")
     ap.add_argument("artifact", help="file written by d2moe.convert")
+    ap.add_argument("--lora", help="optional GGUF LoRA adapter merged in-place on load")
+    ap.add_argument("--int8", action="store_true", help="simulate symmetric int8 FFN weights")
     ap.add_argument("--active", type=float, default=0.65, help="share of FFN neurons computed per token")
     ap.add_argument("--rank", type=int, help="router rank (default: the rank of the artifact)")
     ap.add_argument("--cascade", type=float, help="extra share of candidates re-scored with the exact gate "
@@ -27,7 +29,9 @@ def main():
     ap.add_argument("--eval", nargs="+", help="text files for KL and top-1 agreement with the dense model")
     ap.add_argument("--chunks", type=int, default=8)
     args = ap.parse_args()
-    model, tok = load_model(args.model)
+    model, tok = load_model(args.model, lora=args.lora)
+    if args.int8:
+        quantize_ffn_int8(model)
     art = torch.load(args.artifact, map_location="cpu", weights_only=False)
     sparse = patch(model, art, active=args.active, rank=args.rank, cascade=args.cascade, router=args.router,
                    beta=args.beta, fill=args.fill)
@@ -38,9 +42,16 @@ def main():
             score, same = kl(model, rows, reference)
         print(f"KL {score:.4f}  top-1 agreement {same:.3f}  neurons computed {sum(sparse.used) / len(sparse.used):.3f}")
     if args.prompt:
-        text = tok.apply_chat_template([{"role": "user", "content": args.prompt}], add_generation_prompt=True,
-                                       tokenize=False) if tok.chat_template else args.prompt
-        enc = tok(text, add_special_tokens=False, return_tensors="pt").to(next(model.parameters()).device)
+        kw = dict(add_generation_prompt=True, tokenize=False)
+        try:
+            text = tok.apply_chat_template([{"role": "user", "content": args.prompt}], reasoning_effort="low", **kw) \
+                if tok.chat_template else args.prompt
+        except TypeError:
+            text = tok.apply_chat_template([{"role": "user", "content": args.prompt}], **kw) \
+                if tok.chat_template else args.prompt
+        enc = tok(text, add_special_tokens=False, return_tensors="pt").to(next(iter(model.parameters())).device)
+        if not next(iter(model.parameters())).is_cuda and torch.cuda.is_available():
+            enc = enc.to("cuda")
         for name, context in (("dense", None), ("sparse", sparse)):
             if context:
                 context.__enter__()

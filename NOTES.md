@@ -17,13 +17,20 @@
    и роутер по умолчанию в `d2moe/convert.py` и `d2moe/run.py`.
 3. Движок `engine/neuronffn.cpp` умеет «up сначала» в int8: ×1.8 к плотному fp16 при 50% нейронов.
 
+4. **Muse-Glimmer-1.5-30B `upfirst` + 2-bit fill + LiveCodeBench v6 (FP8) на RTX PRO 6000 Blackwell (29.12.2026):**
+   - Исправлен OOM в `d2moe/blocks.py`: `quantize_columns_int8` хранит копию `down` в `int8 + scale` (экономия **20.7 ГБ** VRAM на 52 слоях), `U`/`DtU`/`P` в `w_dtype`. Добавлена поддержка мультимодальных моделей и GGUF LoRA в `d2moe/convert.py` и `d2moe/run.py`, кэширование калибровки и резюм в `server/muse_all.py`.
+   - `adaptive-upfirst` (BF16, ранг 64, запас 25%, 2-bit fill): **51.4%** → KL **0.0065**, MMLU **82.5**, GSM8K **100**, ARC **95.0** (оригинал: 82.6 / 100 / 94.7); **26.1%** → KL **0.0331**, MMLU **80.4**, GSM8K **100**, ARC **96.0**.
+   - Коддинг **LiveCodeBench v6** (60 задач 2025 г., per-channel FP8 E4M3FN): `dense-fp8` **56.7% (34/60)** vs `upfirst-50-fp8` (51.6% активных, 0.80× трафика) **63.3% (38/60)** (`KL к BF16 = 0.0106`).
+   - Скорость: Muse Dense BF16 **21.8 tok/s** (факт `generate()`), Triton `upfirst-50` FP8 **40.5 tok/s** прогноз / **44.2 tok/s** по BW (против Dense FP8 **37.8 tok/s**). Узкое место Triton `upfirst` — `fill2` (`0.119 мс/слой`).
+   - CPU AVX-512 (`engine/neuronffn.cpp`, 4T): `upfirst` all-INT8 35% = **8.25 мс** (2.20× к FP16, 1.07× к dense INT8).
+   - Построен 4-панельный график `results/muse/glimmer_vs_qwen4_comparison.png` (Muse Dense vs Muse MoE `upfirst` vs открытые данные Qwen4-35B-A3B).
+
 ## Идеи в очереди
 
-- Где остаётся ошибка «up сначала»: оценка gate или низкоранговое заполнение пропущенных нейронов.
-- `down` в int8 (тогда по байтам ускорение над плотным int8 растёт с ×1.2 до ×1.4).
-- Послойные бюджеты для «up сначала» (`convert.allocate`).
-- Проверка на модели побольше (Qwen3-1.7B из Docker Hub), ближе к Muse по форме.
-- Если появится GPU-нода: `server/muse_all.py` делает весь эксперимент на Muse одним запуском.
+- Оптимизировать Triton/CUDA-ядро `fill2` (сейчас 45% времени sparse FFN `upfirst` на Blackwell) и `axpy4_int2` в `engine/neuronffn.cpp`.
+- Прогнать LiveCodeBench v6 с `max_new_tokens=8192` и SWE-bench Verified (25 задач) для `upfirst-50-fp8`.
+- Полный Triton-рантайм `upfirst` для реального end-to-end `generate()` на GPU (без маскирования).
+- Попробовать 4-bit/2-bit комбинированное сжатие `gate`/`up` при `active=0.35`.
 
 ## Где что лежит вне репозитория
 
