@@ -154,7 +154,7 @@ def allocate(base_cfg, tag, targets=(0.6, 0.45, 0.35)):
     return alloc
 
 
-KEYS = ("layout", "router", "active", "comp", "rank", "tail", "score", "cascade")
+KEYS = ("layout", "router", "active", "comp", "rank", "tail", "score", "cascade", "gate")
 
 
 def cfg_of(r):
@@ -170,4 +170,24 @@ practical = best(lambda r: True)
 alloc = allocate(practical, "gatefirst")
 for target in (0.6, 0.45, 0.35):
     run_full(dict(practical, active=target), "adaptive", eps=alloc[target])
+say("FP16_DONE")
+
+# gate weights in int8 (per row, symmetric): the gate-for-everyone pass then reads half the bytes
+with torch.no_grad():
+    for mm in mlps:
+        W = mm.gate_proj.weight.float()
+        scale = W.abs().amax(1, keepdim=True).clamp_min(1e-12) / 127
+        mm.gate_proj.weight.copy_(((W / scale).round() * scale).to(mm.gate_proj.weight.dtype))
+del W, scale
+torch.cuda.empty_cache()
+r = evaluate(lm, head, test, ref, nchunks=2)["avg"]
+res = dict(layout="dense", router="-", active=1.0, gate="int8", kl=r["kl"], top1=r["top1"])
+with open(f"{ROOT}/neurons2.jsonl", "a") as f:
+    f.write(json.dumps(res) + "\n")
+say("KL", res)
+results = [run_kl(C(a, rank=rk, cascade=1.0, gate="int8")) for a in (0.6, 0.45, 0.35) for rk in (32, 128)]
+best8 = best(lambda r: True)
+alloc = allocate(best8, "int8", targets=(0.45, 0.35))
+for target in (0.45, 0.35):
+    run_full(dict(best8, active=target, gate="int8"), "adaptive-int8", eps=alloc[target])
 say("NEURONS_DONE")
