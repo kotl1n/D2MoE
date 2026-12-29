@@ -182,10 +182,18 @@ def features(z):
 
 
 @torch.no_grad()
+def core_features(a, m, dn, core_idx, R, mu, sd):
+    """Random projection of the (contribution-scaled) core activations: free features, the core runs anyway."""
+    c = ((a[:, core_idx] - m[core_idx]) * dn[core_idx]) @ R
+    return (c - mu) / sd
+
+
+@torch.no_grad()
 def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ranks=(256,), comp_rank=256,
-                    comp_out=128, ridge=1e-3, delta=1e-8):
+                    comp_out=128, ridge=1e-3, delta=1e-8, core_dim=0, seed=0):
     """For every layer and layout name:
        energy[r]:  log block energy, or sqrt of the block's energy share,  ~  W_e^T features(P_r x)
+                   (with core_dim > 0 also a variant that additionally sees the core activations)
        comp:       skipped block output in the top-`comp_out` output basis  ~  W_c (P_rc x)
     `layouts` is {name: [layout per layer]}."""
     n_layers = len(mlps)
@@ -201,6 +209,13 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
             perm = lay[i]["perm"].to(dev)
             c["perm"][name] = perm
             c["M"][name] = M[:, perm[lay[i]["n_core"]:]].reshape(comp_out, lay[i]["n_blocks"], lay[i]["block"])
+        c["core"] = {}
+        for name, lay in layouts.items():
+            nc = lay[i]["n_core"]
+            if core_dim and nc:
+                gen = torch.Generator().manual_seed(seed * 1000 + i)
+                R = torch.randn(nc, core_dim, generator=gen).to(dev) / nc ** 0.5
+                c["core"][name] = dict(idx=c["perm"][name][:nc], R=R, mu=None, sd=None)
         cache.append(c)
 
     acc = [dict(xtx={}, xty={}, ztz=0, ztc={}) for _ in range(n_layers)]
@@ -227,6 +242,18 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
                 for r in energy_ranks:
                     for target, y in ys.items():
                         s["xty"][name, r, target] = s["xty"].get((name, r, target), 0) + phi[r].T @ y
+                if name in c["core"]:
+                    k = c["core"][name]
+                    cf = ((d[:, k["idx"]] * c["dn"][k["idx"]]) @ k["R"])
+                    if k["mu"] is None:                    # feature scale fixed from the first batch
+                        k["mu"], k["sd"] = cf.mean(0), cf.std(0) + 1e-9
+                    cf = (cf - k["mu"]) / k["sd"]
+                    for r in energy_ranks:
+                        ph = torch.cat([phi[r], cf], 1)
+                        s["xtx"][name, r] = s["xtx"].get((name, r), 0) + ph.T @ ph
+                        for target, y in ys.items():
+                            key = (name, r, target, "core")
+                            s["xty"][key] = s["xty"].get(key, 0) + ph.T @ y
                 if comp_rank:
                     Y = torch.einsum("tbs,kbs->tbk", dp, c["M"][name])
                     s["ztc"][name] = s["ztc"].get(name, 0) + torch.einsum("tr,tbk->rbk", zc, Y)
@@ -238,7 +265,7 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
     for h in handles:
         h.remove()
 
-    fits = [dict(energy={}, comp={}) for _ in range(n_layers)]
+    fits = [dict(energy={}, comp={}, core={}) for _ in range(n_layers)]
 
     def solve(A, B):
         A = A.double()
@@ -251,6 +278,11 @@ def fit_regressions(model_fwd, mlps, batches, layouts, routers, bases, energy_ra
             for r in energy_ranks:
                 for target in ("log", "share"):
                     fits[i]["energy"][name, r, target] = solve(s["xtx"][r], s["xty"][name, r, target]).cpu()
+                    if name in cache[i]["core"]:
+                        fits[i]["energy"][name, r, target, "core"] = solve(s["xtx"][name, r], s["xty"][name, r, target, "core"]).cpu()
+            if name in cache[i]["core"]:
+                k = cache[i]["core"][name]
+                fits[i]["core"][name] = dict(R=k["R"].cpu(), mu=k["mu"].cpu(), sd=k["sd"].cpu())
             if comp_rank:
                 rbk = s["ztc"][name]
                 r, b, k = rbk.shape
@@ -271,10 +303,11 @@ class BlockPatch:
 
     def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
                  comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None,
-                 target="log"):
+                 target="log", core=False):
         self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
         self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
         self.tail, self.comp_rank, self.comp_out, self.only, self.target = tail, comp_rank, comp_out, only, target
+        self.core = core
         self.used = []                                    # per call: fraction of neurons computed
 
     def __enter__(self):
@@ -306,8 +339,13 @@ class BlockPatch:
             Q = r["Q"][:, -self.rank:].to(dev).float()
             rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
             vg, vu = rv[:N], rv[N:]
+        core = None
         if self.router == "energy":
-            W_e = self.fits[i]["energy"][self.name, self.rank, self.target].to(dev)
+            key = (self.name, self.rank, self.target) + (("core",) if self.core else ())
+            W_e = self.fits[i]["energy"][key].to(dev)
+            if self.core:
+                core = {k: v.to(dev) for k, v in self.fits[i]["core"][self.name].items()}
+                core_idx = perm[:nc]
         if self.comp == "linear":
             U = self.bases[i][:, -self.comp_out:].to(dev)
             W_c = self.fits[i]["comp"][self.name].to(dev).float()          # blocks x rank x out
@@ -334,7 +372,11 @@ class BlockPatch:
                 e = e * dn ** 2
                 score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
             else:
-                score = features(x2.float() @ P.T) @ W_e                    # predicted log energy
+                phi = features(x2.float() @ P.T)
+                if core is not None:
+                    cf = core_features(a.float(), m, dn, core_idx, core["R"], core["mu"], core["sd"])
+                    phi = torch.cat([phi, cf], 1)
+                score = phi @ W_e                                           # predicted block importance
             chosen = torch.zeros(T, nb, dtype=torch.bool, device=dev)
             if eps is not None:
                 if eps <= 0:
@@ -377,6 +419,9 @@ class BlockPatch:
             c += self.rank * H + 2 * N * self.rank
         elif self.router == "energy":
             c += self.rank * H + (2 * self.rank + 1) * nb
+            if self.core:
+                dim = self.fits[0]["core"][self.name]["R"].shape[1]
+                c += lay["n_core"] * dim + dim * nb
         if self.comp == "tail":
             c += skipped * self.tail + self.tail * H
         elif self.comp == "linear":

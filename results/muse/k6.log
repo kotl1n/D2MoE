@@ -30,3 +30,5 @@ Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF
 [ 29.9 min] KL experts-top5 {'raw_kl': 0.1337, 'raw_top1': 0.88}
 [ 35.5 min] RESULT experts-top5 {'raw_kl': 0.1337, 'raw_top1': 0.88, 'arc': 0.9433, 'mmlu': 0.8035, 'gsm8k': 0.75}
 [ 35.7 min] KL experts-top4 {'raw_kl': 0.2746, 'raw_top1': 0.8243}
+[ 40.3 min] RESULT experts-top4 {'raw_kl': 0.2746, 'raw_top1': 0.8243, 'arc': 0.87, 'mmlu': 0.7228, 'gsm8k': 0.625}
+[ 40.3 min] K6_DONE
