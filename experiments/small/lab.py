@@ -159,8 +159,10 @@ class Lab:
         res["sec"] = round(time.time() - start, 1)
         return res
 
-    def dense(self, gsm=True):
-        res = dict(layout="dense", router="-", active=1.0, kl=0.0, top1=1.0, used=1.0, cost=1.0, arc=self.run_arc())
+    def dense(self, gsm=True, arc=True):
+        res = dict(layout="dense", router="-", active=1.0, kl=0.0, top1=1.0, used=1.0, cost=1.0)
+        if arc:
+            res["arc"] = self.run_arc()
         if gsm:
             res["gsm8k"] = self.run_gsm()
         return res
@@ -268,7 +270,7 @@ def main():
         say({k: (round(v, 4) if isinstance(v, float) else v) for k, v in res.items() if k != "kl_by"})
 
     if not any('"dense"' in d for d in done):
-        record(lab.dense())
+        record(lab.dense(gsm=args.plan != "focus", arc=args.plan != "focus"))
     if args.plan == "dense":
         return
     plan = {"main": lambda: plan_main(lab), "router": lambda: plan_router(lab), "focus": plan_focus}[args.plan]

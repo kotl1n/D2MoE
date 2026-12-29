@@ -328,16 +328,18 @@ class BlockPatch:
     cascade: for single-neuron blocks, share of extra candidates whose gate is computed exactly
     comp:   'none' | 'tail' (needs router='sketch') | 'linear'
     frac:   fraction of blocks computed (float or per-layer list); eps: per-token adaptive budget instead
+    chunk:  at most this many tokens are routed at once
     """
 
     def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
                  comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None,
-                 target="log", core=False, score="bayes", cascade=0.0):
+                 target="log", core=False, score="bayes", cascade=0.0, chunk=4096):
         self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
         self.score_kind, self.cascade = score, cascade
         self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
         self.tail, self.comp_rank, self.comp_out, self.only, self.target = tail, comp_rank, comp_out, only, target
         self.core = core
+        self.chunk = chunk                                # longer inputs are processed in pieces (router memory)
         self.used = []                                    # per call: fraction of neurons computed
 
     def __enter__(self):
@@ -389,6 +391,8 @@ class BlockPatch:
             shape = x.shape
             x2 = x.reshape(-1, H)
             T = len(x2)
+            if self.chunk and T > self.chunk:
+                return torch.cat([fwd(part) for part in x2.split(self.chunk)]).reshape(shape)
             a = neuron_acts(mlp, x2)
             ahat = None
             if self.router == "oracle":

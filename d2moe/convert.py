@@ -1,0 +1,151 @@
+"""Convert a dense Llama/Qwen-like model into neuron-routed (MoE) form: calibration only, no training.
+
+    python -m d2moe.convert MODEL_DIR --text a.txt b.txt --out model.d2moe.pt [--budgets 0.65 0.5]
+
+The result holds, per layer, the router (low-rank sketch of the FFN input), the calibration means, the basis
+for the compensation of skipped neurons and (with --budgets) per-token coverage thresholds for each layer.
+The model's weights are not changed.
+"""
+import argparse
+
+import torch
+import torch.nn.functional as F
+
+from . import blocks as B
+
+
+def decoder(model):
+    """The module of `model` that holds the transformer layers of the language model."""
+    for path in ("model.language_model", "model", "language_model", ""):
+        m = model
+        for part in filter(None, path.split(".")):
+            m = getattr(m, part, None)
+            if m is None:
+                break
+        if m is not None and hasattr(m, "layers"):
+            return m
+    raise ValueError("cannot find the decoder layers")
+
+
+def mlps_of(model):
+    return [layer.mlp for layer in decoder(model).layers]
+
+
+def token_chunks(tokenizer, files, n, length=384):
+    """`n` chunks of `length` tokens spread evenly over the given text files."""
+    per_file, out = -(-n // len(files)), []
+    bos = tokenizer.bos_token_id if tokenizer.bos_token_id is not None else tokenizer.eos_token_id
+    for path in files:
+        ids = tokenizer(open(path, errors="ignore").read(2_000_000), add_special_tokens=False).input_ids
+        step = max(length - 1, len(ids) // per_file)
+        out += [[bos] + ids[i:i + length - 1] for i in range(0, len(ids) - length + 2, step)][:per_file]
+    if len(out) < n:
+        raise ValueError(f"calibration text gives only {len(out)} chunks of {length} tokens, need {n}")
+    return torch.tensor(out[:n])
+
+
+@torch.no_grad()
+def calibrate(model, batches, rank=512, tail=256, core_frac=0.13, sample=4096):
+    """One pass over `batches` (token id rows), then closed-form routers for every layer."""
+    base, mlps = decoder(model), mlps_of(model)
+    dev = mlps[0].down_proj.weight.device
+    stats = B.collect_stats(lambda row: base(input_ids=row[None].to(dev), use_cache=False), mlps, batches, sample=sample)
+    return dict(routers=[B.fit_sketch_router(m, s, rank) for m, s in zip(mlps, stats)],
+                bases=[B.output_basis(s, dev, tail) for s in stats],
+                layouts=[B.make_layout(s, 1, core_frac, "cpu") for s in stats],
+                rank=rank, tail=tail, budgets={})
+
+
+def patch(model, art, active=0.65, rank=None, cascade=0.1, eps=None, only=None):
+    """Context manager that runs the model's FFNs sparsely. `active` is the share of neurons per token;
+    a budget computed by `allocate` for this share is used when present, else every layer gets the same."""
+    layouts = art["layouts"]
+    n_core, n_rest = layouts[0]["n_core"], layouts[0]["n_blocks"]
+    if eps is None:
+        eps = art.get("budgets", {}).get(f"{active:g}")
+    frac = max(0.0, min(1.0, (active * (n_core + n_rest) - n_core) / n_rest))
+    return B.BlockPatch(mlps_of(model), layouts, art["routers"], bases=art["bases"], name="n1", router="sketch",
+                        rank=rank or art["rank"], comp="tail", tail=art["tail"], frac=frac, eps=eps,
+                        cascade=cascade, only=only)
+
+
+@torch.no_grad()
+def log_probs(model, rows):
+    dev = next(model.parameters()).device
+    return [F.log_softmax(model(input_ids=r[None].to(dev), use_cache=False).logits[0].float(), -1) for r in rows]
+
+
+@torch.no_grad()
+def kl(model, rows, reference):
+    """(mean KL(reference || model), share of equal top-1 predictions) over all positions of `rows`."""
+    total = same = count = 0
+    for lp, ref in zip(log_probs(model, rows), reference):
+        total += (ref.exp() * (ref - lp)).sum().item()
+        same += (lp.argmax(-1) == ref.argmax(-1)).sum().item()
+        count += len(lp)
+    return total / count, same / count
+
+
+@torch.no_grad()
+def allocate(model, art, rows, targets, grid=(0.6, 0.45, 0.3, 0.15, 0.05, 0.015, 0.004), rank=None, cascade=0.1,
+             log=print):
+    """Per-layer coverage thresholds: greedy trade of each layer's share of neurons against the KL it causes."""
+    mlps = mlps_of(model)
+    reference = log_probs(model, rows)
+    sens = []
+    for i in range(len(mlps)):
+        row = []
+        for e in grid:
+            p = patch(model, art, rank=rank, cascade=cascade, eps=[e if j == i else 0.0 for j in range(len(mlps))],
+                      only={i})
+            with p:
+                k, _ = kl(model, rows, reference)
+            row.append((sum(p.used) / len(p.used), k))
+        sens.append(row)
+        if log:
+            log(f"layer {i}: share of neurons -> KL " + " ".join(f"{u:.2f}:{k:.4f}" for u, k in row))
+    for target in targets:
+        lo, hi = 1e-9, 1e3
+        for _ in range(70):
+            lam = (lo * hi) ** 0.5
+            chosen = [min([(1.0, 0.0, 0.0)] + [(u, k, e) for (u, k), e in zip(row, grid)],
+                          key=lambda c: c[1] + lam * c[0]) for row in sens]
+            if sum(c[0] for c in chosen) / len(chosen) > target:
+                lo = lam
+            else:
+                hi = lam
+        art["budgets"][f"{target:g}"] = [c[2] for c in chosen]
+    return art
+
+
+def load_model(path, device=None, dtype=None):
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    dtype = dtype or (torch.bfloat16 if device != "cpu" else torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(path, dtype=dtype).to(device).eval().requires_grad_(False)
+    return model, AutoTokenizer.from_pretrained(path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("model")
+    ap.add_argument("--text", nargs="+", required=True, help="calibration text files")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--chunks", type=int, default=64)
+    ap.add_argument("--length", type=int, default=384)
+    ap.add_argument("--rank", type=int, default=512, help="router rank (at most the hidden size)")
+    ap.add_argument("--tail", type=int, default=256)
+    ap.add_argument("--budgets", type=float, nargs="*", default=[], help="shares of neurons to allocate per layer for")
+    args = ap.parse_args()
+    model, tok = load_model(args.model)
+    ids = token_chunks(tok, args.text, args.chunks + 4, args.length)
+    order = torch.randperm(len(ids), generator=torch.Generator().manual_seed(0))
+    art = calibrate(model, ids[order[4:]], rank=args.rank, tail=args.tail)
+    if args.budgets:
+        allocate(model, art, ids[order[:4]], args.budgets)
+    torch.save(art, args.out)
+    print("saved", args.out)
+
+
+if __name__ == "__main__":
+    main()
