@@ -102,5 +102,23 @@
   "sphinx-doc__sphinx-9602": false,
   "sympy__sympy-21596": false,
   "sympy__sympy-23950": true
- }
+ },
+ "bayes60": {
+  "astropy__astropy-7336": true,
+  "django__django-10880": true,
+  "django__django-10973": true,
+  "django__django-11292": true,
+  "django__django-11728": false,
+  "django__django-13516": true,
+  "django__django-13810": true,
+  "django__django-14349": true,
+  "django__django-14376": false,
+  "django__django-14672": true,
+  "django__django-16527": true,
+  "psf__requests-2931": false,
+  "pylint-dev__pylint-6903": true,
+  "scikit-learn__scikit-learn-14141": true,
+  "sympy__sympy-23950": true
+ },
+ "bayes45": {}
 }

@@ -5,7 +5,7 @@ from swebench.harness.grading import get_eval_report
 from swebench.harness.test_spec.test_spec import make_test_spec
 
 D = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parent)
-MODES = ("gold", "dense", "experts", "neurons")
+MODES = ("gold", "dense", "experts", "neurons", "bayes60", "bayes45")
 res = collections.defaultdict(dict)
 for inst in json.load(open(D / "swe_instances.json")):
     spec = make_test_spec(inst)

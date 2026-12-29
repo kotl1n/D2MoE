@@ -173,7 +173,8 @@ def fit_mixture_router(mlp, x, router, k=8, rank=256, lead=32, inner=1024, shrin
     cent = kmeans(F.normalize(Z[:, -lead:], dim=1), k, seed=seed)
     lab = assign(x, P0[-lead:], cent)
     eye = torch.eye(inner, device=dev)
-    out = dict(P=[], Q=[], b=[], v=[], c=[])
+    out = dict(P=[], Q=[], b=[], lm=[], v=[], c=[])
+    rank = min(rank, inner)
     for j in range(k):
         xj, zj = x[lab == j], Z[lab == j]
         n = len(xj)
@@ -181,6 +182,7 @@ def fit_mixture_router(mlp, x, router, k=8, rank=256, lead=32, inner=1024, shrin
             out["P"].append(P0[-rank:].cpu())
             out["Q"].append(Q0[:, -rank:].half().cpu())
             out["b"].append(torch.zeros(2 * N))
+            out["lm"].append(torch.zeros(rank))
             out["v"].append(glob.cpu())
             out["c"].append(glob_c.cpu())
             continue
@@ -195,8 +197,8 @@ def fit_mixture_router(mlp, x, router, k=8, rank=256, lead=32, inner=1024, shrin
         ihalf = (V * e.clamp_min(1e-6).rsqrt()) @ V.T
         A = K @ ihalf                                          # regression weights on whitened local coordinates
         _, Ev = torch.linalg.eigh((A * w[:, None]).T @ (A * w[:, None]))
-        T = ihalf @ Ev[:, -min(rank, inner):]                  # inner x rank: local coordinates from global ones
-        Pj, Qj = T.T @ P0, A @ Ev[:, -min(rank, inner):]
+        T = ihalf @ Ev[:, -rank:]                              # inner x rank: local coordinates from global ones
+        Pj, Qj = T.T @ P0, A @ Ev[:, -rank:]                   # ascending: the most important come last
         second = torch.zeros(2 * N, device=dev)
         cross = torch.zeros(N, device=dev)
         for s0 in range(0, n, chunk):
@@ -208,7 +210,8 @@ def fit_mixture_router(mlp, x, router, k=8, rank=256, lead=32, inner=1024, shrin
         out["c"].append(((cross * dof + shrink * glob_c) / (n + shrink)).cpu())
         out["P"].append(Pj.cpu())
         out["Q"].append(Qj.half().cpu())
-        out["b"].append((ym - Qj @ (zm @ T)).cpu())
+        out["b"].append(ym.cpu())                              # y ~= b + Q (P x - lm)
+        out["lm"].append((zm @ T).cpu())
     res = {key: torch.stack(val) for key, val in out.items()}
     return dict(res, lead=P0[-lead:].cpu(), cent=cent.cpu(), m=router["m"], dn=router["dn"], tc=router["tc"],
                 tv=router["tv"])
@@ -458,8 +461,14 @@ class BlockPatch:
         if self.router in ("sketch", "energy"):
             P = r["P"][-self.rank:].to(dev)
         if self.router == "mixture":
-            mix = {k: r[k].to(dev) for k in ("lead", "cent", "P", "b", "v", "c")}
-            mix["Q"] = r["Q"].to(dev)
+            mix = {k: r[k].to(dev) for k in ("lead", "cent", "b", "v", "c")}
+            keep = min(self.rank, r["P"].shape[1])                # truncated to the most important directions
+            mix["P"], mix["Q"] = r["P"][:, -keep:].to(dev), r["Q"][:, :, -keep:].to(dev).float()
+            mix["lm"] = r["lm"][:, -keep:].to(dev)
+            if keep < r["P"].shape[1]:                            # what was cut off becomes residual variance
+                cut = r["Q"][:, :, :-keep].to(dev).float()
+                mix["v"] = mix["v"] + cut.pow(2).sum(2)
+                mix["c"] = mix["c"] + (cut[:, :N] * cut[:, N:]).sum(2)
         if self.router == "sketch":
             Q = r["Q"][:, -self.rank:].to(dev).float()
             rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
@@ -501,7 +510,7 @@ class BlockPatch:
                     y = torch.empty(T, 2 * N, device=dev)
                     for j in lab.unique().tolist():
                         t = lab == j
-                        y[t] = (xf[t] @ mix["P"][j].T) @ mix["Q"][j].float().T + mix["b"][j]
+                        y[t] = (xf[t] @ mix["P"][j].T - mix["lm"][j]) @ mix["Q"][j].T + mix["b"][j]
                     tvg, tvu, tcg = mix["v"][lab, :N], mix["v"][lab, N:], mix["c"][lab]
                 g, u = y[:, :N], y[:, N:]
                 if self.score_kind == "bayes":
