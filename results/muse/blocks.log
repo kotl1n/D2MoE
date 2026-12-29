@@ -1,0 +1,56 @@
+blk.20.ffn_down A (1, 19968) B (6656, 1) relative delta 0.012893930077552795
+token_embd A (202048, 1) B (6656, 1) relative delta 0.01347776036709547
+LoRA applied to 105 tensors, alpha=None, skipped=[]
+[  1.6 min] model and routers loaded
+[  2.4 min] profiles collected
+[  2.6 min] layouts built {'b832': (3328, 20), 'b256': (2816, 67), 'b64': (2624, 271), 'n1': (2595, 17373)}
+[  3.4 min] regressions fitted
+[  3.5 min] KL {'layout': 'b832', 'router': 'oracle', 'active': 0.6, 'comp': 'none', 'rank': 1024, 'kl': 0.3686, 'top1': 0.7903, 'used': 0.5833, 'cost': 0.5833}
+[  3.6 min] KL {'layout': 'b256', 'router': 'oracle', 'active': 0.6, 'comp': 'none', 'rank': 1024, 'kl': 0.3037, 'top1': 0.8084, 'used': 0.6026, 'cost': 0.6026}
+[  3.7 min] KL {'layout': 'b64', 'router': 'oracle', 'active': 0.6, 'comp': 'none', 'rank': 1024, 'kl': 0.2763, 'top1': 0.8168, 'used': 0.5994, 'cost': 0.5994}
+[  3.8 min] KL {'layout': 'n1', 'router': 'oracle', 'active': 0.6, 'comp': 'none', 'rank': 1024, 'kl': 0.0187, 'top1': 0.9585, 'used': 0.6, 'cost': 0.6}
+[  3.9 min] KL {'layout': 'b832', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'kl': 0.3686, 'top1': 0.7895, 'used': 0.5833, 'cost': 0.7415}
+[  4.0 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'kl': 0.3001, 'top1': 0.8131, 'used': 0.6026, 'cost': 0.7597}
+[  4.2 min] KL {'layout': 'b64', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'kl': 0.2833, 'top1': 0.8227, 'used': 0.5994, 'cost': 0.7567}
+[  4.3 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'kl': 0.1659, 'top1': 0.8681, 'used': 0.6, 'cost': 0.7573}
+[  4.4 min] KL {'layout': 'b832', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'kl': 0.4259, 'top1': 0.7715, 'used': 0.5833, 'cost': 0.5949}
+[  4.5 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'kl': 0.364, 'top1': 0.7892, 'used': 0.6026, 'cost': 0.616}
+[  4.6 min] KL {'layout': 'b64', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'kl': 0.3618, 'top1': 0.7897, 'used': 0.5994, 'cost': 0.621}
+[  4.6 min] KL {'layout': 'b832', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.4284, 'top1': 0.7712, 'used': 0.5833, 'cost': 0.5949}
+[  4.7 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.3732, 'top1': 0.7886, 'used': 0.6026, 'cost': 0.616}
+[  4.8 min] KL {'layout': 'b64', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.3787, 'top1': 0.7835, 'used': 0.5994, 'cost': 0.621}
+[  4.9 min] KL {'layout': 'b832', 'router': 'oracle', 'active': 0.78, 'comp': 'none', 'rank': 1024, 'kl': 0.1405, 'top1': 0.8757, 'used': 0.7917, 'cost': 0.7917}
+[  5.0 min] KL {'layout': 'b256', 'router': 'oracle', 'active': 0.78, 'comp': 'none', 'rank': 1024, 'kl': 0.1273, 'top1': 0.8831, 'used': 0.7821, 'cost': 0.7821}
+[  5.0 min] KL {'layout': 'b64', 'router': 'oracle', 'active': 0.78, 'comp': 'none', 'rank': 1024, 'kl': 0.1141, 'top1': 0.8887, 'used': 0.7788, 'cost': 0.7788}
+[  5.1 min] KL {'layout': 'n1', 'router': 'oracle', 'active': 0.78, 'comp': 'none', 'rank': 1024, 'kl': 0.0031, 'top1': 0.982, 'used': 0.78, 'cost': 0.78}
+[  5.3 min] KL {'layout': 'b832', 'router': 'sketch', 'active': 0.78, 'comp': 'tail', 'rank': 1024, 'kl': 0.1555, 'top1': 0.8686, 'used': 0.7917, 'cost': 0.9391}
+[  5.4 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.78, 'comp': 'tail', 'rank': 1024, 'kl': 0.151, 'top1': 0.8741, 'used': 0.7821, 'cost': 0.93}
+[  5.6 min] KL {'layout': 'b64', 'router': 'sketch', 'active': 0.78, 'comp': 'tail', 'rank': 1024, 'kl': 0.1405, 'top1': 0.877, 'used': 0.7788, 'cost': 0.9269}
+[  5.7 min] KL {'layout': 'n1', 'router': 'sketch', 'active': 0.78, 'comp': 'tail', 'rank': 1024, 'kl': 0.0719, 'top1': 0.9159, 'used': 0.78, 'cost': 0.928}
+[  5.8 min] KL {'layout': 'b832', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'kl': 0.1706, 'top1': 0.8641, 'used': 0.7917, 'cost': 0.8028}
+[  5.9 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'kl': 0.1651, 'top1': 0.8669, 'used': 0.7821, 'cost': 0.7943}
+[  6.0 min] KL {'layout': 'b64', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'kl': 0.1629, 'top1': 0.8653, 'used': 0.7788, 'cost': 0.7959}
+[  6.0 min] KL {'layout': 'b832', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.1757, 'top1': 0.8621, 'used': 0.7917, 'cost': 0.8028}
+[  6.1 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.1723, 'top1': 0.8655, 'used': 0.7821, 'cost': 0.7943}
+[  6.2 min] KL {'layout': 'b64', 'router': 'energy', 'active': 0.78, 'comp': 'linear', 'rank': 512, 'target': 'share', 'kl': 0.1756, 'top1': 0.862, 'used': 0.7788, 'cost': 0.7959}
+[  6.3 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.6, 'comp': 'none', 'rank': 1024, 'kl': 0.3677, 'top1': 0.7879, 'used': 0.6026, 'cost': 0.7222}
+[  6.5 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'tail': 256, 'kl': 0.326, 'top1': 0.8005, 'used': 0.6026, 'cost': 0.7316}
+[  6.6 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 256, 'kl': 0.4466, 'top1': 0.7592, 'used': 0.6026, 'cost': 0.67}
+[  6.7 min] KL {'layout': 'b256', 'router': 'sketch', 'active': 0.6, 'comp': 'linear', 'rank': 256, 'kl': 0.4444, 'top1': 0.7642, 'used': 0.6026, 'cost': 0.6372}
+[  6.8 min] KL {'layout': 'b256', 'router': 'oracle', 'active': 0.6, 'comp': 'linear', 'rank': 1024, 'kl': 0.2802, 'top1': 0.8181, 'used': 0.6026, 'cost': 0.6115}
+[  6.8 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.6, 'comp': 'none', 'rank': 512, 'kl': 0.3879, 'top1': 0.7844, 'used': 0.6026, 'cost': 0.6113}
+[  6.9 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 256, 'kl': 0.3743, 'top1': 0.7883, 'used': 0.6026, 'cost': 0.6116}
+[  7.0 min] KL {'layout': 'b256', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 256, 'target': 'share', 'kl': 0.3734, 'top1': 0.7921, 'used': 0.6026, 'cost': 0.6116}
+[  7.1 min] KL {'layout': 'b64', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 256, 'target': 'share', 'kl': 0.3812, 'top1': 0.7855, 'used': 0.5994, 'cost': 0.6164}
+[  7.1 min] GRID_DONE
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+[  7.3 min] best sensitivity layer 0
+[  9.3 min] best sensitivity layer 13
+[ 11.3 min] best sensitivity layer 26
+[ 13.3 min] best sensitivity layer 39
+[ 18.6 min] RESULT {'layout': 'b64', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'tag': 'adaptive', 'kl': 0.2411, 'top1': 0.8318, 'arc': 0.9167, 'mmlu': 0.7509, 'gsm8k': 0.95, 'used': 0.6254, 'cost': 0.7814}
+[ 21.9 min] RESULT {'layout': 'b64', 'router': 'sketch', 'active': 0.78, 'comp': 'tail', 'rank': 1024, 'tag': 'adaptive', 'kl': 0.0446, 'top1': 0.9281, 'arc': 0.95, 'mmlu': 0.7965, 'gsm8k': 1.0, 'used': 0.7971, 'cost': 0.9443}
+[ 25.8 min] RESULT {'layout': 'b64', 'router': 'sketch', 'active': 0.45, 'comp': 'tail', 'rank': 1024, 'tag': 'adaptive', 'kl': 0.2871, 'top1': 0.8193, 'arc': 0.9267, 'mmlu': 0.7526, 'gsm8k': 0.9, 'used': 0.5993, 'cost': 0.7566}
+[ 29.2 min] RESULT {'layout': 'b64', 'router': 'sketch', 'active': 0.6, 'comp': 'tail', 'rank': 1024, 'tag': 'uniform', 'kl': 0.2833, 'top1': 0.8227, 'arc': 0.9133, 'mmlu': 0.7421, 'gsm8k': 0.95, 'used': 0.5994, 'cost': 0.7567}
+[ 31.9 min] RESULT {'layout': 'b64', 'router': 'energy', 'active': 0.6, 'comp': 'linear', 'rank': 512, 'tag': 'uniform-cheap', 'kl': 0.3618, 'top1': 0.7897, 'arc': 0.8533, 'mmlu': 0.7, 'gsm8k': 0.925, 'used': 0.5994, 'cost': 0.621}
+BLOCKS_FAIL

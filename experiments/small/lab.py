@@ -115,7 +115,7 @@ class Lab:
                 hit += int(z[letters[: len(r["options"])]].argmax()) == r["answer"]
         return hit / len(self.arc)
 
-    def run_gsm(self, n=40, batch=8, max_new=320):
+    def run_gsm(self, n=40, batch=10, max_new=512):
         hit = 0
         rows = self.gsm[:n]
         for s in range(0, len(rows), batch):

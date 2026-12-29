@@ -23,6 +23,30 @@ def neuron_acts(mlp, x):
     return activation(mlp)(mlp.gate_proj(x)) * mlp.up_proj(x)
 
 
+# 5-point Gauss-Hermite rule for a standard normal variable: (node, weight)
+_QUAD = ((-2.8569700, 0.0112574), (-1.3556262, 0.2220759), (0.0, 0.5333333), (1.3556262, 0.2220759),
+         (2.8569700, 0.0112574))
+
+
+def posterior(act, g, u, vg, vu, cgu, m):
+    """Mean and E[(a - m)^2] of a neuron's activation a = act(g') u' when the true pre-activations
+    (g', u') are Gaussian around the router's estimate (g, u) with residual (co)variance vg, vu, cgu."""
+    sd_g, sd_u, rho = vg.sqrt(), vu.sqrt(), correlation(vg, vu, cgu)
+    cond = vu * (1 - rho * rho)
+    mean = second = 0
+    for node, weight in _QUAD:
+        s = act(g + sd_g * node)
+        mu = u + rho * sd_u * node                       # E[u' | g']
+        mean = mean + weight * s * mu
+        second = second + weight * s * s * (mu * mu + cond)
+    return mean, (second - 2 * m * mean + m * m).clamp_min(0)
+
+
+def correlation(vg, vu, cgu):
+    """Residual correlation of the gate and up estimates (bounded: the inputs carry rounding noise)."""
+    return (cgu / (vg * vu).sqrt().clamp_min(1e-12)).clamp(-0.99, 0.99)
+
+
 # ---------------------------------------------------------------- calibration, pass 1
 
 @torch.no_grad()
@@ -99,8 +123,10 @@ def fit_sketch_router(mlp, stats, rank):
     Vr = Ev[:, -min(rank, H):]                    # ascending: the most important directions come last
     P = Vr.T @ ihalf
     Q = W @ (half @ Vr)
-    tv = (W @ half).pow(2).sum(1)                 # total variance of each pre-activation
-    return dict(P=P.cpu(), Q=Q.half().cpu(), tv=tv.cpu(), m=stats["m"], dn=stats["dn"])
+    root = W @ half
+    tv = root.pow(2).sum(1)                       # total variance of each pre-activation
+    tc = (root[:N] * root[N:]).sum(1)             # covariance of a neuron's gate and up pre-activations
+    return dict(P=P.cpu(), Q=Q.half().cpu(), tv=tv.cpu(), tc=tc.cpu(), m=stats["m"], dn=stats["dn"])
 
 
 @torch.no_grad()
@@ -297,14 +323,18 @@ class BlockPatch:
     """Context manager replacing FFN forwards with the block-sparse computation.
 
     router: 'oracle' (true activations, upper bound) | 'sketch' (rank `rank`) | 'energy' (rank `rank`)
+    score:  how the sketch estimate is turned into a neuron's importance: 'bayes' (expected squared
+            contribution given the router's residual variance) or 'plain' (plug-in + `unc` bonus)
+    cascade: for single-neuron blocks, share of extra candidates whose gate is computed exactly
     comp:   'none' | 'tail' (needs router='sketch') | 'linear'
     frac:   fraction of blocks computed (float or per-layer list); eps: per-token adaptive budget instead
     """
 
     def __init__(self, mlps, layout, routers, bases=None, fits=None, name=None, router="sketch", rank=1024,
                  comp="none", frac=0.5, eps=None, unc=0.3, tail=1024, comp_rank=256, comp_out=128, only=None,
-                 target="log", core=False):
+                 target="log", core=False, score="bayes", cascade=0.0):
         self.mlps, self.layout, self.routers, self.bases, self.fits, self.name = mlps, layout, routers, bases, fits, name
+        self.score_kind, self.cascade = score, cascade
         self.router, self.rank, self.comp, self.frac, self.eps, self.unc = router, rank, comp, frac, eps, unc
         self.tail, self.comp_rank, self.comp_out, self.only, self.target = tail, comp_rank, comp_out, only, target
         self.core = core
@@ -332,13 +362,14 @@ class BlockPatch:
         k_blocks = max(0, min(nb, round(frac * nb)))
         inv = torch.empty_like(perm)
         inv[perm] = torch.arange(N, device=dev)
-        P = Q = vg = vu = W_e = W_c = U = DtU = None
+        P = Q = vg = vu = cgu = W_e = W_c = U = DtU = None
         if self.router in ("sketch", "energy"):
             P = r["P"][-self.rank:].to(dev)
         if self.router == "sketch":
             Q = r["Q"][:, -self.rank:].to(dev).float()
             rv = (r["tv"].to(dev) - (Q * Q).sum(1)).clamp_min(0)
             vg, vu = rv[:N], rv[N:]
+            cgu = r["tc"].to(dev) - (Q[:N] * Q[N:]).sum(1) if "tc" in r else torch.zeros_like(vg)
         core = None
         if self.router == "energy":
             key = (self.name, self.rank, self.target) + (("core",) if self.core else ())
@@ -366,9 +397,12 @@ class BlockPatch:
             elif self.router == "sketch":
                 y = (x2.float() @ P.T) @ Q.T
                 g, u = y[:, :N], y[:, N:]
-                sg = activation(mlp)(g)
-                ahat = sg * u
-                e = (ahat - m) ** 2 + self.unc * (sg ** 2 * vu + u ** 2 * vg + vg * vu)
+                if self.score_kind == "bayes":
+                    ahat, e = posterior(activation(mlp), g, u, vg, vu, cgu, m)
+                else:
+                    sg = activation(mlp)(g)
+                    ahat = sg * u
+                    e = (ahat - m) ** 2 + self.unc * (sg ** 2 * vu + u ** 2 * vg + vg * vu)
                 e = e * dn ** 2
                 score = e[:, perm[nc:]].reshape(T, nb, bs).sum(2)
             else:
@@ -391,6 +425,24 @@ class BlockPatch:
                     chosen.scatter_(1, idx, have < (1 - eps) * en.sum(1, keepdim=True))
             elif k_blocks:
                 chosen.scatter_(1, score.topk(k_blocks, 1).indices, True)
+            if self.cascade and self.router == "sketch" and bs == 1 and chosen.any():
+                # second look: exact gate for the best (budget + margin) neurons, then choose among them
+                k_t = chosen.sum(1, keepdim=True)                      # budget per token
+                margin = round(self.cascade * N)
+                cand = score.topk(min(nb, int(k_t.max()) + margin), 1).indices
+                n_i = perm[nc:][cand]                                  # block position -> neuron
+                gx = mlp.gate_proj(x2).float().gather(1, n_i)
+                rho = correlation(vg, vu, cgu)[n_i]
+                t = ((gx - g.gather(1, n_i)) / vg.sqrt()[n_i].clamp_min(1e-6)).clamp(-4, 4)   # standardised residual
+                mu = u.gather(1, n_i) + rho * vu.sqrt()[n_i] * t
+                cond = vu[n_i] * (1 - rho * rho)
+                sg = activation(mlp)(gx)
+                e2 = (sg * sg * (mu * mu + cond) - 2 * m[n_i] * sg * mu + m[n_i] ** 2).clamp_min(0) * dn[n_i] ** 2
+                place = torch.arange(cand.shape[1], device=dev)
+                e2 = torch.where(place < k_t + margin, e2, -1.0)        # only this token's own candidates
+                rank = e2.argsort(1, descending=True).argsort(1)
+                chosen = torch.zeros_like(chosen).scatter_(1, cand, rank < k_t)
+                ahat = ahat.scatter(1, n_i, sg * mu)
             keep_perm = torch.cat([torch.ones(T, nc, dtype=torch.bool, device=dev),
                                    chosen.repeat_interleave(bs, 1)], 1)
             keep = keep_perm[:, inv]
@@ -416,7 +468,7 @@ class BlockPatch:
         skipped = (1 - used) * N
         c = used * N * 3 * H
         if self.router == "sketch":
-            c += self.rank * H + 2 * N * self.rank
+            c += self.rank * H + 2 * N * self.rank + self.cascade * N * H      # gate rows of rejected candidates
         elif self.router == "energy":
             c += self.rank * H + (2 * self.rank + 1) * nb
             if self.core:

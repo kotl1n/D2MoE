@@ -1,0 +1,59 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 60%: FFN output error / output variance (mean over layers) ==
+  0.0050  router cost   0.0%  oracle, mean fill
+  0.0108  router cost  27.8%  r256 cascade +25% exact gate
+  0.0137  router cost  22.8%  r256 cascade +10% exact gate
+  0.0146  router cost  18.1%  r128 cascade +25% exact gate
+  0.0181  router cost  13.2%  r64 cascade +25% exact gate
+  0.0195  router cost  19.4%  r256 bayes5 token-var, posterior fill
+  0.0202  router cost  13.1%  r128 cascade +10% exact gate
+  0.0212  router cost  19.4%  r256 bayes3, posterior fill
+  0.0212  router cost  19.4%  r256 bayes5, posterior fill
+  0.0262  router cost  19.4%  r256 bayes5, mean fill
+  0.0273  router cost   8.2%  r64 cascade +10% exact gate
+  0.0296  router cost   9.7%  r128 bayes5 token-var, posterior fill
+  0.0307  router cost  19.4%  r256 plain, sketch fill (tail)
+  0.0321  router cost   9.7%  r128 bayes3, posterior fill
+  0.0322  router cost   9.7%  r128 bayes5, posterior fill
+  0.0365  router cost  19.4%  r256 plain, mean fill
+  0.0373  router cost   9.7%  r128 bayes5, mean fill
+  0.0404  router cost   4.9%  r64 bayes5 token-var, posterior fill
+  0.0439  router cost   4.9%  r64 bayes3, posterior fill
+  0.0440  router cost   4.9%  r64 bayes5, posterior fill
+  0.0490  router cost   4.9%  r64 bayes5, mean fill
+  0.0541  router cost   9.7%  r128 plain, sketch fill (tail)
+  0.0601  router cost   9.7%  r128 plain, mean fill
+  0.0824  router cost   4.9%  r64 plain, sketch fill (tail)
+  0.0880  router cost   4.9%  r64 plain, mean fill
+
+== active 80%: FFN output error / output variance (mean over layers) ==
+  0.0005  router cost   0.0%  oracle, mean fill
+  0.0019  router cost  27.8%  r256 cascade +25% exact gate
+  0.0025  router cost  18.1%  r128 cascade +25% exact gate
+  0.0029  router cost  13.2%  r64 cascade +25% exact gate
+  0.0030  router cost  22.8%  r256 cascade +10% exact gate
+  0.0045  router cost  13.1%  r128 cascade +10% exact gate
+  0.0060  router cost   8.2%  r64 cascade +10% exact gate
+  0.0065  router cost  19.4%  r256 bayes5 token-var, posterior fill
+  0.0072  router cost  19.4%  r256 bayes3, posterior fill
+  0.0072  router cost  19.4%  r256 bayes5, posterior fill
+  0.0084  router cost  19.4%  r256 bayes5, mean fill
+  0.0101  router cost   9.7%  r128 bayes5 token-var, posterior fill
+  0.0111  router cost   9.7%  r128 bayes3, posterior fill
+  0.0112  router cost   9.7%  r128 bayes5, posterior fill
+  0.0113  router cost  19.4%  r256 plain, sketch fill (tail)
+  0.0125  router cost   9.7%  r128 bayes5, mean fill
+  0.0126  router cost  19.4%  r256 plain, mean fill
+  0.0139  router cost   4.9%  r64 bayes5 token-var, posterior fill
+  0.0154  router cost   4.9%  r64 bayes5, posterior fill
+  0.0154  router cost   4.9%  r64 bayes3, posterior fill
+  0.0168  router cost   4.9%  r64 bayes5, mean fill
+  0.0206  router cost   9.7%  r128 plain, sketch fill (tail)
+  0.0222  router cost   9.7%  r128 plain, mean fill
+  0.0327  router cost   4.9%  r64 plain, sketch fill (tail)
+  0.0344  router cost   4.9%  r64 plain, mean fill

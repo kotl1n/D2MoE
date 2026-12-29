@@ -1,0 +1,81 @@
+layer 2 done
+layer 8 done
+layer 14 done
+layer 20 done
+layer 26 done
+
+== active 60%: energy lost (mean over layers [2, 8, 14, 20, 26]) ==
+  0.0076  oracle
+  0.0322  exact gate + sketch up r128
+  0.0371  sketch r256 none bayes
+  0.0372  sketch r256 dn bayes
+  0.0377  sketch r256 sens bayes
+  0.0383  sketch r256 sens bayes+calib
+  0.0399  sketch r256 sens bayes+energy
+  0.0499  sketch r256 none unc0.3
+  0.0501  sketch r256 dn unc0.3
+  0.0513  sketch r128 none bayes
+  0.0515  sketch r128 dn bayes
+  0.0525  sketch r256 sens unc0.3
+  0.0526  sketch r128 sens bayes
+  0.0531  sketch r256 dn unc1
+  0.0537  sketch r128 sens bayes+calib
+  0.0548  sketch r128 sens bayes+energy
+  0.0548  sketch r256 dn unc0
+  0.0655  sketch r64 none bayes
+  0.0657  sketch r64 dn bayes
+  0.0668  sketch r64 sens bayes
+  0.0688  sketch r64 sens bayes+calib
+  0.0690  sketch r64 sens bayes+energy
+  0.0712  energy r256
+  0.0769  energy r128
+  0.0804  sketch r128 none unc0.3
+  0.0806  sketch r128 dn unc0.3
+  0.0847  energy r64
+  0.0851  sketch r128 sens unc0.3
+  0.0852  sketch r128 dn unc1
+  0.0878  sketch r128 dn unc0
+  0.1156  sketch r64 none unc0.3
+  0.1158  sketch r64 dn unc0.3
+  0.1202  sketch r64 sens unc0.3
+  0.1212  sketch r64 dn unc1
+  0.1230  sketch r64 dn unc0
+  0.1803  static (by mean importance)
+
+== active 80%: energy lost (mean over layers [2, 8, 14, 20, 26]) ==
+  0.0008  oracle
+  0.0070  exact gate + sketch up r128
+  0.0118  sketch r256 none bayes
+  0.0119  sketch r256 dn bayes
+  0.0120  sketch r256 sens bayes
+  0.0124  sketch r256 sens bayes+calib
+  0.0130  sketch r256 sens bayes+energy
+  0.0173  sketch r128 none bayes
+  0.0174  sketch r128 dn bayes
+  0.0176  sketch r128 sens bayes
+  0.0181  sketch r256 none unc0.3
+  0.0182  sketch r256 dn unc0.3
+  0.0186  sketch r128 sens bayes+calib
+  0.0189  sketch r128 sens bayes+energy
+  0.0189  sketch r256 sens unc0.3
+  0.0193  sketch r256 dn unc1
+  0.0228  sketch r64 none bayes
+  0.0229  sketch r64 dn bayes
+  0.0232  sketch r64 sens bayes
+  0.0239  sketch r256 dn unc0
+  0.0244  sketch r64 sens bayes+energy
+  0.0246  sketch r64 sens bayes+calib
+  0.0270  energy r256
+  0.0288  energy r128
+  0.0315  sketch r128 none unc0.3
+  0.0316  energy r64
+  0.0318  sketch r128 dn unc0.3
+  0.0324  sketch r128 sens unc0.3
+  0.0332  sketch r128 dn unc1
+  0.0406  sketch r128 dn unc0
+  0.0474  sketch r64 none unc0.3
+  0.0477  sketch r64 sens unc0.3
+  0.0478  sketch r64 dn unc0.3
+  0.0491  sketch r64 dn unc1
+  0.0589  sketch r64 dn unc0
+  0.0741  static (by mean importance)
