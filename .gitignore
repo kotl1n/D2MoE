@@ -8,3 +8,9 @@ work/
 .venv/
 *.env
 data/
+models/
+*.i8
+*.i4
+*.scale
+*.f32
+*.log
