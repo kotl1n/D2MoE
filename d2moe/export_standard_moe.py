@@ -88,6 +88,7 @@ def export_muse_to_afmoe_hf(
     converted: dict[str, Any] | None = None,
     dense_fallback_cfg: dict[str, Any] | None = None,
     output_norm_scale: float = 0.55,
+    output_norm_override: torch.Tensor | None = None,
 ) -> Path:
     """Export Muse-Glimmer-1.5-30B (dense or D2MoE-converted) to a standard `AfmoeForCausalLM` HF directory."""
     out = Path(out_dir)
@@ -171,10 +172,15 @@ def export_muse_to_afmoe_hf(
     # Exact embedding bridge: afmoe multiplies embed by sqrt(H); muse-glimmer applies weightless RMSNorm
     emb_w = lm.embed_tokens.weight.detach().cpu()
     state["model.embed_tokens.weight"] = (_rmsnorm_no_scale(emb_w, rms_eps) / math.sqrt(H)).to(torch.bfloat16)
-    # Exact final norm bridge: fold Muse-Glimmer output_multiplier * output_norm_scale
-    # (output_norm_scale ~0.55 approximates 20*tanh(x/20) softcap linearly: 3.2x lower KL, 100% same argmax!)
-    norm_w = lm.norm.weight.detach().cpu().float()
-    state["model.norm.weight"] = (norm_w * out_mult * float(output_norm_scale)).to(torch.bfloat16)
+    # Exact final norm bridge: either use learned output_norm_override (from Stage 3C no-softcap KL)
+    # or fold Muse-Glimmer output_multiplier * output_norm_scale (~0.55 approximates softcap=20 linearly)
+    if output_norm_override is not None:
+        state["model.norm.weight"] = output_norm_override.detach().cpu().to(torch.bfloat16)
+    elif converted is not None and converted.get("output_norm") is not None:
+        state["model.norm.weight"] = converted["output_norm"].detach().cpu().to(torch.bfloat16)
+    else:
+        norm_w = lm.norm.weight.detach().cpu().float()
+        state["model.norm.weight"] = (norm_w * out_mult * float(output_norm_scale)).to(torch.bfloat16)
     state["lm_head.weight"] = model.lm_head.weight.detach().cpu().to(torch.bfloat16)
 
     q_norm_w = torch.full((hd,), qk_scale, dtype=torch.float32)
