@@ -680,18 +680,91 @@ class AfmoePatch:
         torch.cuda.empty_cache()
 
 
-class AfmoeTrainableMLP(nn.Module):
-    """Exact `afmoe` MoE layer with frozen bf16 weights + trainable fp32 router & mergeable LoRA on shared expert.
+# Quality-first native `afmoe` presets for Muse-Glimmer-1.5-30B (N = 19968 = 78 * 256):
+PRESET_Q51_256 = dict(num_dense_layers=4, d_exp=256, n_shared=22, n_experts=56, k=18, route_scale=2.0)  # 28.2% core, 51.3% active
+PRESET_F41_256 = dict(num_dense_layers=2, d_exp=256, n_shared=22, n_experts=56, k=10, route_scale=2.0)  # 28.2% core, 41.0% active
 
-    After training, `.merge_to_dict()` linearly folds LoRA back into standard `AfmoeForCausalLM` tensors!
+
+def build_rich_distill_corpus(
+    tok,
+    seq_len: int = 512,
+    max_en: int = 160,
+    max_ru: int = 120,
+    max_code: int = 120,
+    max_math: int = 60,
+) -> list[torch.Tensor]:
+    """Pull ~400-450 unique EN/RU/Python/math chunks for anti-overfit Stage 3C KL distillation."""
+    from datasets import load_dataset
+
+    bos = tok.bos_token_id if tok.bos_token_id is not None else tok.eos_token_id
+
+    def _safe_load(name, cfg=None, split="train", col="text", min_len=200, limit=400):
+        try:
+            ds = load_dataset(name, cfg, split=split, streaming=True) if cfg else load_dataset(name, split=split, streaming=True)
+            out = []
+            for row in ds:
+                if isinstance(col, tuple):
+                    t = "\n".join(str(row.get(c, "") or "").strip() for c in col).strip()
+                else:
+                    t = str(row.get(col, "") or "").strip()
+                if len(t) >= min_len:
+                    out.append(t)
+                    if len(out) >= limit:
+                        break
+            print(f"[corpus] loaded {name} ({split}): {len(out)} docs", flush=True)
+            return out
+        except Exception as e:
+            print(f"[corpus] skip {name}: {e}", flush=True)
+            return []
+
+    def _pack(texts, max_chunks):
+        ids: list[int] = []
+        for t in texts:
+            ids.extend(tok(t, add_special_tokens=False).input_ids + [bos])
+            if len(ids) >= seq_len * (max_chunks + 2):
+                break
+        chunks = []
+        for s in range(0, len(ids) - seq_len, seq_len):
+            chunks.append(torch.tensor([bos] + ids[s : s + seq_len - 1], dtype=torch.long))
+            if len(chunks) >= max_chunks:
+                break
+        return chunks
+
+    en = _safe_load("Salesforce/wikitext", "wikitext-2-raw-v1", "train", "text", 250, 900)
+    ru = _safe_load("wikimedia/wikipedia", "20231101.ru", "train", "text", 400, 600)
+    code = _safe_load("Vezora/Tested-143k-Python-Alpaca", None, "train", ("instruction", "output"), 200, 600)
+    math_t = _safe_load("openai/gsm8k", "main", "train", ("question", "answer"), 120, 400)
+
+    out = _pack(en, max_en) + _pack(ru, max_ru) + _pack(code, max_code) + _pack(math_t, max_math)
+    print(f"[corpus] TOTAL packed chunks: {len(out)} ({len(out)*seq_len:,} tokens)", flush=True)
+    return out
+
+
+class AfmoeTrainableMLP(nn.Module):
+    """Exact `afmoe` MoE layer with frozen bf16 weights + trainable fp32 router & mergeable LoRA
+    on BOTH the shared expert (`gate_sh/up_sh/down_sh`) AND every routed expert (`down_exps` + `exp_scale`).
+
+    After training, `.merge_to_dict()` linearly folds all LoRA deltas and scalar gains back into
+    100% standard `AfmoeForCausalLM` tensors (zero extra runtime parameters, zero custom kernels!).
     """
 
-    def __init__(self, d: dict[str, torch.Tensor], k: int, route_scale: float = 2.0, lora_r: int = 64, lora_alpha: float = 64.0):
+    def __init__(
+        self,
+        d: dict[str, torch.Tensor],
+        k: int,
+        route_scale: float = 2.0,
+        lora_r: int = 64,
+        lora_alpha: float = 64.0,
+        lora_r_exp: int = 8,
+        lora_alpha_exp: float = 8.0,
+    ):
         super().__init__()
         self.k = int(k)
         self.route_scale = float(route_scale)
         self.lora_r = int(lora_r)
         self.scaling = float(lora_alpha) / max(1, int(lora_r))
+        self.lora_r_exp = int(lora_r_exp)
+        self.scaling_exp = float(lora_alpha_exp) / max(1, int(lora_r_exp))
 
         self.register_buffer("gate_sh", d["gate_sh"].clone())
         self.register_buffer("up_sh", d["up_sh"].clone())
@@ -703,9 +776,11 @@ class AfmoeTrainableMLP(nn.Module):
         self.router_w = nn.Parameter(d["router_w"].float().clone())
         self.expert_bias = nn.Parameter(d["expert_bias"].float().clone())
 
+        E, d_exp, _ = d["gate_exps"].shape
         H = d["down_sh"].shape[0]
         n_core = d["down_sh"].shape[1]
-        # Mergeable LoRA on shared expert down/gate/up (zero extra runtime params after merge!)
+
+        # Mergeable LoRA on shared expert down/gate/up
         self.d_sh_A = nn.Parameter(torch.empty((lora_r, n_core), dtype=torch.float32))
         self.d_sh_B = nn.Parameter(torch.zeros((H, lora_r), dtype=torch.float32))
         nn.init.kaiming_uniform_(self.d_sh_A, a=math.sqrt(5))
@@ -717,6 +792,17 @@ class AfmoeTrainableMLP(nn.Module):
         self.u_sh_A = nn.Parameter(torch.empty((lora_r, H), dtype=torch.float32))
         self.u_sh_B = nn.Parameter(torch.zeros((n_core, lora_r), dtype=torch.float32))
         nn.init.kaiming_uniform_(self.u_sh_A, a=math.sqrt(5))
+
+        # Mergeable per-expert LoRA on down_exps + per-expert scalar gain (zero-init B -> step 0 identity!)
+        self.exp_scale = nn.Parameter(torch.ones((E,), dtype=torch.float32))
+        if self.lora_r_exp > 0:
+            self.d_exp_A = nn.Parameter(torch.empty((E, self.lora_r_exp, d_exp), dtype=torch.float32))
+            self.d_exp_B = nn.Parameter(torch.zeros((E, H, self.lora_r_exp), dtype=torch.float32))
+            for e in range(E):
+                nn.init.kaiming_uniform_(self.d_exp_A[e], a=math.sqrt(5))
+        else:
+            self.register_parameter("d_exp_A", None)
+            self.register_parameter("d_exp_B", None)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         orig_shape = x.shape
@@ -734,7 +820,6 @@ class AfmoeTrainableMLP(nn.Module):
             sel = (probs + self.expert_bias).topk(self.k, dim=-1).indices
             mask = torch.zeros_like(probs)
             mask.scatter_(1, sel, 1.0)
-        # Straight-through weights: forward matches llama.cpp exactly, gradient flows to all routers
         w_hard = probs * mask * self.route_scale
         w_st = w_hard + (probs * self.route_scale - (probs * self.route_scale).detach()) * 0.05
 
@@ -745,7 +830,9 @@ class AfmoeTrainableMLP(nn.Module):
             ti = me.nonzero(as_tuple=False).squeeze(1)
             xe = x2[ti]
             ae = F.silu(xe @ self.gate_exps[e].T) * (xe @ self.up_exps[e].T)
-            ye = (ae @ self.down_exps[e].T).float()
+            ye = (ae @ self.down_exps[e].T).float() * self.exp_scale[e]
+            if self.d_exp_A is not None and self.d_exp_B is not None:
+                ye = ye + ((ae.float() @ self.d_exp_A[e].T) @ self.d_exp_B[e].T) * self.scaling_exp
             y = y.index_add(0, ti, ye * w_st[ti, e : e + 1])
 
         return y.to(x.dtype).reshape(orig_shape)
@@ -755,13 +842,20 @@ class AfmoeTrainableMLP(nn.Module):
         g_sh = (self.gate_sh.float() + (self.g_sh_B @ self.g_sh_A) * self.scaling).to(torch.bfloat16).cpu()
         u_sh = (self.up_sh.float() + (self.u_sh_B @ self.u_sh_A) * self.scaling).to(torch.bfloat16).cpu()
         d_sh = (self.down_sh.float() + (self.d_sh_B @ self.d_sh_A) * self.scaling).to(torch.bfloat16).cpu()
+        E = self.down_exps.shape[0]
+        d_exps_m = torch.empty_like(self.down_exps, dtype=torch.bfloat16, device="cpu")
+        for e in range(E):
+            de = self.down_exps[e].float() * self.exp_scale[e]
+            if self.d_exp_A is not None and self.d_exp_B is not None:
+                de = de + (self.d_exp_B[e] @ self.d_exp_A[e]) * self.scaling_exp
+            d_exps_m[e] = de.to(torch.bfloat16).cpu()
         out = dict(
             gate_sh=g_sh,
             up_sh=u_sh,
             down_sh=d_sh,
             gate_exps=orig_d["gate_exps"].cpu().to(torch.bfloat16),
             up_exps=orig_d["up_exps"].cpu().to(torch.bfloat16),
-            down_exps=orig_d["down_exps"].cpu().to(torch.bfloat16),
+            down_exps=d_exps_m,
             router_w=self.router_w.detach().cpu().to(torch.bfloat16),
             expert_bias=self.expert_bias.detach().cpu().to(torch.float32),
         )
@@ -773,8 +867,8 @@ class AfmoeTrainableMLP(nn.Module):
 
 
 @torch.no_grad()
-def precompute_teacher_top64(model, batches: list[torch.Tensor], topk: int = 64, device: str = "cuda") -> list[dict[str, torch.Tensor]]:
-    """Precompute dense teacher top-k token IDs & log-probabilities for fast Stage 3C KL distillation."""
+def precompute_teacher_top64(model, batches: list[torch.Tensor], topk: int = 32, device: str = "cuda") -> list[dict[str, torch.Tensor]]:
+    """Precompute dense teacher top-k token IDs, log-probabilities, and tail probability mass."""
     t0 = time.time()
     cache = []
     for row in batches:
@@ -782,8 +876,14 @@ def precompute_teacher_top64(model, batches: list[torch.Tensor], topk: int = 64,
         lg = model(input_ids=ids, use_cache=False).logits[0, :-1].float()
         lp = F.log_softmax(lg, dim=-1)
         vals, idx = lp.topk(topk, dim=-1)
-        cache.append(dict(input_ids=row.cpu(), top_idx=idx.to(torch.int32).cpu(), top_lp=vals.to(torch.float16).cpu()))
-    print(f"[distill] Precomputed top-{topk} teacher logprobs for {len(cache)} seqs in {time.time()-t0:.1f}s", flush=True)
+        tail_p = (1.0 - torch.exp(vals).sum(dim=-1)).clamp_min(1e-7)
+        cache.append(dict(
+            input_ids=row.cpu(),
+            top_idx=idx.to(torch.int32).cpu(),
+            top_lp=vals.to(torch.float16).cpu(),
+            tail_p=tail_p.to(torch.float16).cpu(),
+        ))
+    print(f"[distill] Precomputed top-{topk}+tail teacher logprobs for {len(cache)} seqs in {time.time()-t0:.1f}s", flush=True)
     return cache
 
 
@@ -792,42 +892,47 @@ def distill_afmoe_kl(
     conv: dict[str, Any],
     teacher_cache: list[dict[str, torch.Tensor]],
     eval_fn=None,
-    steps: int = 300,
-    lr_router: float = 1e-3,
-    lr_lora: float = 3e-4,
+    steps: int = 400,
+    grad_accum: int = 4,
+    lr_router: float = 8e-4,
+    lr_lora: float = 2.5e-4,
     lora_r: int = 64,
-    eval_every: int = 75,
+    lora_r_exp: int = 8,
+    eval_every: int = 80,
     device: str = "cuda",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """End-to-end KL distillation of `Afmoe` routers + mergeable shared-expert LoRA (zero extra runtime params!)."""
+    """End-to-end top-k + tail-bucket KL distillation of `Afmoe` routers + mergeable shared & per-expert LoRA."""
     t0 = time.time()
     lm = model.model.language_model
     cfg = conv["config"]
     k = int(cfg["k"])
     rs = float(cfg["route_scale"])
 
-    # Freeze entire base model
     for p in model.parameters():
         p.requires_grad_(False)
 
-    # Swap MoE MLPs with AfmoeTrainableMLP (offload replaced dense MLPs to CPU to stay well under 96 GB VRAM!)
     saved_mlps = {}
     trainable_router, trainable_lora = [], []
     mod_map: dict[int, AfmoeTrainableMLP] = {}
     for i, d in conv["moe_layers"].items():
         saved_mlps[i] = lm.layers[i].mlp.to("cpu")
-        tm = AfmoeTrainableMLP(d, k=k, route_scale=rs, lora_r=lora_r, lora_alpha=float(lora_r)).to(device)
+        tm = AfmoeTrainableMLP(
+            d, k=k, route_scale=rs, lora_r=lora_r, lora_alpha=float(lora_r),
+            lora_r_exp=lora_r_exp, lora_alpha_exp=float(lora_r_exp),
+        ).to(device)
         lm.layers[i].mlp = tm
         mod_map[i] = tm
-        trainable_router.extend([tm.router_w, tm.expert_bias])
+        trainable_router.extend([tm.router_w, tm.expert_bias, tm.exp_scale])
         trainable_lora.extend([tm.d_sh_A, tm.d_sh_B, tm.g_sh_A, tm.g_sh_B, tm.u_sh_A, tm.u_sh_B])
+        if tm.d_exp_A is not None and tm.d_exp_B is not None:
+            trainable_lora.extend([tm.d_exp_A, tm.d_exp_B])
     torch.cuda.empty_cache()
 
     was_training = lm.training
     lm.train()
     lm.gradient_checkpointing = True
-    # Ensure input to first checkpointed layer has requires_grad=True (required when embed_tokens is frozen!)
     emb_hook = lm.embed_tokens.register_forward_hook(lambda m, a, o: o.requires_grad_(True) if lm.gradient_checkpointing else o)
+
     opt = torch.optim.AdamW([
         {"params": trainable_router, "lr": lr_router, "weight_decay": 1e-4},
         {"params": trainable_lora, "lr": lr_lora, "weight_decay": 1e-4},
@@ -838,33 +943,48 @@ def distill_afmoe_kl(
     gen = torch.Generator().manual_seed(42)
     hist = []
     running_loss = 0.0
-    print(f"[distill] Training {steps} steps (lora_r={lora_r}, lr_r={lr_router}, lr_l={lr_lora}, n_seq={n_seq})", flush=True)
+    print(
+        f"[distill] {steps} steps x accum={grad_accum} (lora_r={lora_r}, lora_r_exp={lora_r_exp}, "
+        f"lr_r={lr_router}, lr_l={lr_lora}, n_seq={n_seq})",
+        flush=True,
+    )
+    cap = float(getattr(model.config.text_config, "final_logit_softcapping", 20.0))
+    out_mult = float(model.config.text_config.output_multiplier)
+
     for step in range(1, steps + 1):
-        si = int(torch.randint(0, n_seq, (1,), generator=gen).item())
-        item = teacher_cache[si]
-        ids = item["input_ids"][None].to(device)
-        t_idx = item["top_idx"].long().to(device)
-        t_lp = item["top_lp"].float().to(device)
-        t_p = torch.exp(t_lp)
-        t_p = t_p / t_p.sum(dim=-1, keepdim=True).clamp_min(1e-8)
-
-        # Forward student through full model (with gradient checkpointing on layers!)
-        h = lm(input_ids=ids, use_cache=False).last_hidden_state
-        raw_lg = model.lm_head(h) * float(model.config.text_config.output_multiplier)
-        cap = float(getattr(model.config.text_config, "final_logit_softcapping", 20.0))
-        lg = (cap * torch.tanh(raw_lg / cap))[0, :-1].float()
-        s_lp = F.log_softmax(lg, dim=-1).gather(-1, t_idx)
-        loss = (t_p * (t_lp - s_lp)).sum(dim=-1).mean()
-
         opt.zero_grad(set_to_none=True)
-        loss.backward()
+        step_loss = 0.0
+        for _ in range(grad_accum):
+            si = int(torch.randint(0, n_seq, (1,), generator=gen).item())
+            item = teacher_cache[si]
+            ids = item["input_ids"][None].to(device)
+            t_idx = item["top_idx"].long().to(device)
+            t_lp = item["top_lp"].float().to(device)
+            t_p = torch.exp(t_lp)
+            tail_p = item["tail_p"].float().to(device).clamp_min(1e-7) if "tail_p" in item else (1.0 - t_p.sum(-1)).clamp_min(1e-7)
+
+            h = lm(input_ids=ids, use_cache=False).last_hidden_state
+            raw_lg = model.lm_head(h) * out_mult
+            lg = (cap * torch.tanh(raw_lg / cap))[0, :-1].float()
+            s_logp_full = F.log_softmax(lg, dim=-1)
+            s_top_lp = s_logp_full.gather(-1, t_idx)
+            tail_q = (1.0 - torch.exp(s_top_lp).sum(dim=-1)).clamp_min(1e-7)
+
+            # Exact top-k + tail-bucket KL (prevents leaking probability mass outside teacher top-k!)
+            kl_top = (t_p * (t_lp - s_top_lp)).sum(dim=-1)
+            kl_tail = tail_p * (torch.log(tail_p) - torch.log(tail_q))
+            loss = (kl_top + kl_tail).mean() / grad_accum
+            loss.backward()
+            step_loss += float(loss.item())
+
         torch.nn.utils.clip_grad_norm_(trainable_router + trainable_lora, 1.0)
         opt.step()
         sched.step()
-        running_loss += float(loss.item())
+        running_loss += step_loss
 
         if step % eval_every == 0 or step == steps:
-            avg_l = running_loss / eval_every if step % eval_every == 0 else running_loss / (step % eval_every)
+            denom = eval_every if step % eval_every == 0 else (step % eval_every)
+            avg_l = running_loss / denom
             running_loss = 0.0
             ev = {}
             if eval_fn is not None:
@@ -876,7 +996,6 @@ def distill_afmoe_kl(
             hist.append(entry)
             print(f"  step {step:3d}/{steps}: kl_loss={avg_l:.4f} | eval={ev} ({time.time()-t0:.1f}s)", flush=True)
 
-    # Merge LoRA linearly back into standard AfmoeForCausalLM weights and restore model
     emb_hook.remove()
     lm.gradient_checkpointing = False
     lm.train(was_training)
@@ -893,7 +1012,7 @@ def distill_afmoe_kl(
         layer_logs=conv.get("layer_logs", []),
         avg_rel_mse_before=conv.get("avg_rel_mse_before", 0.0),
         avg_rel_mse_after=conv.get("avg_rel_mse_after", 0.0),
-        config=dict(cfg, distilled_steps=steps, lora_r=lora_r),
+        config=dict(cfg, distilled_steps=steps, grad_accum=grad_accum, lora_r=lora_r, lora_r_exp=lora_r_exp),
         distill_history=hist,
     )
     print(f"[distill] DONE & merged in {time.time()-t0:.1f}s", flush=True)
