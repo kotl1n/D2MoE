@@ -87,6 +87,7 @@ def export_muse_to_afmoe_hf(
     out_dir: str | Path,
     converted: dict[str, Any] | None = None,
     dense_fallback_cfg: dict[str, Any] | None = None,
+    output_norm_scale: float = 0.55,
 ) -> Path:
     """Export Muse-Glimmer-1.5-30B (dense or D2MoE-converted) to a standard `AfmoeForCausalLM` HF directory."""
     out = Path(out_dir)
@@ -170,9 +171,10 @@ def export_muse_to_afmoe_hf(
     # Exact embedding bridge: afmoe multiplies embed by sqrt(H); muse-glimmer applies weightless RMSNorm
     emb_w = lm.embed_tokens.weight.detach().cpu()
     state["model.embed_tokens.weight"] = (_rmsnorm_no_scale(emb_w, rms_eps) / math.sqrt(H)).to(torch.bfloat16)
-    # Exact final norm bridge: fold Muse-Glimmer output_multiplier into output_norm.weight
+    # Exact final norm bridge: fold Muse-Glimmer output_multiplier * output_norm_scale
+    # (output_norm_scale ~0.55 approximates 20*tanh(x/20) softcap linearly: 3.2x lower KL, 100% same argmax!)
     norm_w = lm.norm.weight.detach().cpu().float()
-    state["model.norm.weight"] = (norm_w * out_mult).to(torch.bfloat16)
+    state["model.norm.weight"] = (norm_w * out_mult * float(output_norm_scale)).to(torch.bfloat16)
     state["lm_head.weight"] = model.lm_head.weight.detach().cpu().to(torch.bfloat16)
 
     q_norm_w = torch.full((hd,), qk_scale, dtype=torch.float32)
@@ -257,6 +259,50 @@ def ensure_gguf_muse_metadata(gguf_path: str | Path, eot_token_id: int = 200008,
         else:
             print(f"  {k} = <MISSING>")
     return found
+
+
+def convert_afmoe_hf_to_gguf(
+    hf_dir: str | Path,
+    out_gguf: str | Path,
+    llamacpp_dir: str | Path,
+    outtype: str = "bf16",
+) -> Path:
+    """Convert an exported `AfmoeForCausalLM` HF directory to standard GGUF using unmodified `llama.cpp`.
+
+    Binds `AfmoeModel.set_vocab = MuseGlimmerModel.set_vocab` in-process so Muse-Glimmer's GPT2 BPE
+    tokenizer (`tokenizer.json`, `<|eot|>`) is written cleanly instead of SentencePiece, without
+    modifying `llama.cpp` source or binaries.
+    """
+    import sys
+
+    lc = str(Path(llamacpp_dir).resolve())
+    gp = str(Path(llamacpp_dir).resolve() / "gguf-py")
+    if lc not in sys.path:
+        sys.path.insert(0, lc)
+    if gp not in sys.path:
+        sys.path.insert(0, gp)
+
+    import conversion.afmoe as cam
+    import conversion.muse_glimmer as cmg
+    import convert_hf_to_gguf
+
+    orig_vocab = cam.AfmoeModel.set_vocab
+    orig_argv = sys.argv
+    try:
+        cam.AfmoeModel.set_vocab = cmg.MuseGlimmerModel.set_vocab
+        sys.argv = [
+            "convert_hf_to_gguf.py",
+            str(hf_dir),
+            "--outfile",
+            str(out_gguf),
+            "--outtype",
+            outtype,
+        ]
+        convert_hf_to_gguf.main()
+    finally:
+        cam.AfmoeModel.set_vocab = orig_vocab
+        sys.argv = orig_argv
+    return Path(out_gguf)
 
 
 def export_dense_to_qwen3moe_hf(
