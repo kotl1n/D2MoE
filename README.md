@@ -1,5 +1,9 @@
 # D2MoE: плотная модель → MoE без дообучения
 
+> **Готовый релиз `Muse-Glimmer-1.5-30B-Uncensored` (`upfirst-50` INT8/INT4):**
+> - **Веса (Hugging Face):** [kotl1nML/Muse-Glimmer-1.5-30B-Uncensored-D2MoE](https://huggingface.co/kotl1nML/Muse-Glimmer-1.5-30B-Uncensored-D2MoE)
+> - **Форк Strata с нативной поддержкой D2MoE (`strata d2moe`):** [kotl1n/Strata](https://github.com/kotl1n/Strata)
+
 Конвертация плотной LLM с SwiGLU-слоями в разреженную (MoE) **без градиентного обучения**: всё считается по
 активациям на небольшой калибровочной выборке (статистики, линейная алгебра, замкнутые формулы). Веса модели
 не меняются.
